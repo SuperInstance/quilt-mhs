@@ -54,12 +54,16 @@ pub trait MhsClient {
     /// unsupported — simple transports may have no grant surface and
     /// simply reject destructive writes outright.
     fn hold_grant(&mut self, _device: &DeviceId, _channel: &str) -> MhsResult<()> {
-        Err(MhsError::Transport("grants unsupported on this transport".into()))
+        Err(MhsError::Transport(
+            "grants unsupported on this transport".into(),
+        ))
     }
 
     /// Release a previously held grant (A-7).
     fn release_grant(&mut self, _device: &DeviceId, _channel: &str) -> MhsResult<()> {
-        Err(MhsError::Transport("grants unsupported on this transport".into()))
+        Err(MhsError::Transport(
+            "grants unsupported on this transport".into(),
+        ))
     }
 
     /// Advance transport/device time and drain pending work — the
@@ -67,6 +71,8 @@ pub trait MhsClient {
     /// asynchronously; this is the sync seam the adapter's TICK calls.
     /// Default: unsupported (device time advances elsewhere).
     fn poll(&mut self, _dt: f64) -> MhsResult<f64> {
-        Err(MhsError::Transport("poll unsupported on this transport".into()))
+        Err(MhsError::Transport(
+            "poll unsupported on this transport".into(),
+        ))
     }
 }

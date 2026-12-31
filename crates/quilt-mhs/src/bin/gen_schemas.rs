@@ -2,7 +2,9 @@
 //! so type and schema can never drift. Run: `cargo run --bin gen-schemas`.
 //! CI (tests/schemas.rs) fails if the committed files differ.
 
-use quilt_mhs::mhs::types::{AbortReceipt, Command, DeviceManifest, ProgramReceipt, Sample, SafetyEnvelope};
+use quilt_mhs::mhs::types::{
+    AbortReceipt, Command, DeviceManifest, ProgramReceipt, SafetyEnvelope, Sample,
+};
 
 fn write_schema<T: schemars::JsonSchema>(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
     let schema = schemars::schema_for!(T);

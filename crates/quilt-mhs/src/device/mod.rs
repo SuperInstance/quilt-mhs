@@ -62,8 +62,23 @@ impl SheetRuntime {
         SheetRuntime::default()
     }
 
-    pub fn define(&mut self, name: &str, kind: SheetCellKind, value: MhsValue, range: Option<(f64, f64)>, destructive: bool) {
-        self.cells.insert(name.to_string(), SheetCell { kind, value, range, destructive });
+    pub fn define(
+        &mut self,
+        name: &str,
+        kind: SheetCellKind,
+        value: MhsValue,
+        range: Option<(f64, f64)>,
+        destructive: bool,
+    ) {
+        self.cells.insert(
+            name.to_string(),
+            SheetCell {
+                kind,
+                value,
+                range,
+                destructive,
+            },
+        );
     }
 
     pub fn get(&self, name: &str) -> Option<&MhsValue> {
@@ -71,10 +86,16 @@ impl SheetRuntime {
     }
 
     pub fn set(&mut self, name: &str, value: MhsValue) -> MhsResult<()> {
-        let c = self.cells.get_mut(name).ok_or_else(|| MhsError::Unknown(name.to_string()))?;
+        let c = self
+            .cells
+            .get_mut(name)
+            .ok_or_else(|| MhsError::Unknown(name.to_string()))?;
         if let (Some(v), Some((lo, hi))) = (value.as_f64(), c.range) {
             if !(lo..=hi).contains(&v) {
-                return Err(MhsError::SafetyViolation(name.to_string(), format!("{v} outside contract {lo}..{hi}")));
+                return Err(MhsError::SafetyViolation(
+                    name.to_string(),
+                    format!("{v} outside contract {lo}..{hi}"),
+                ));
             }
         }
         c.value = value;
@@ -112,11 +133,41 @@ impl QuiltDeviceProfile {
     /// bilge sensor, pump IO, engine throttle, log cell.
     pub fn demo(device_id: &str) -> Self {
         let mut sheet = SheetRuntime::new();
-        sheet.define("bilge.depth", SheetCellKind::Sensor, MhsValue::Float(0.12), Some((0.0, 2.0)), false);
-        sheet.define("pump.duty", SheetCellKind::Io, MhsValue::Float(0.0), Some((0.0, 100.0)), false);
-        sheet.define("engine.throttle", SheetCellKind::Io, MhsValue::Float(0.0), Some((0.0, 100.0)), false);
-        sheet.define("engine.scram", SheetCellKind::Io, MhsValue::Bool(false), None, true);
-        sheet.define("log.line", SheetCellKind::Formula, MhsValue::Str("boot".into()), None, false);
+        sheet.define(
+            "bilge.depth",
+            SheetCellKind::Sensor,
+            MhsValue::Float(0.12),
+            Some((0.0, 2.0)),
+            false,
+        );
+        sheet.define(
+            "pump.duty",
+            SheetCellKind::Io,
+            MhsValue::Float(0.0),
+            Some((0.0, 100.0)),
+            false,
+        );
+        sheet.define(
+            "engine.throttle",
+            SheetCellKind::Io,
+            MhsValue::Float(0.0),
+            Some((0.0, 100.0)),
+            false,
+        );
+        sheet.define(
+            "engine.scram",
+            SheetCellKind::Io,
+            MhsValue::Bool(false),
+            None,
+            true,
+        );
+        sheet.define(
+            "log.line",
+            SheetCellKind::Formula,
+            MhsValue::Str("boot".into()),
+            None,
+            false,
+        );
         QuiltDeviceProfile {
             device_id: device_id.to_string(),
             model: "QuiltSheet 0.1".into(),
@@ -131,7 +182,14 @@ impl QuiltDeviceProfile {
     }
 
     pub fn new(device_id: &str, model: &str, sheet: SheetRuntime, tags: Vec<String>) -> Self {
-        QuiltDeviceProfile { device_id: device_id.to_string(), model: model.to_string(), sheet, grants: BTreeSet::new(), aborted: None, tags }
+        QuiltDeviceProfile {
+            device_id: device_id.to_string(),
+            model: model.to_string(),
+            sheet,
+            grants: BTreeSet::new(),
+            aborted: None,
+            tags,
+        }
     }
 
     /// Build the MHS manifest ("reference file") for this sheet: sensor
@@ -207,8 +265,17 @@ impl MhsClient for QuiltDeviceProfile {
         if device != &self.device_id {
             return Err(MhsError::Unknown(device.clone()));
         }
-        let v = self.sheet.get(channel).cloned().ok_or_else(|| MhsError::Unknown(format!("{device}:{channel}")))?;
-        Ok(Sample { device: device.clone(), channel: channel.to_string(), value: v, t: self.sheet.clock })
+        let v = self
+            .sheet
+            .get(channel)
+            .cloned()
+            .ok_or_else(|| MhsError::Unknown(format!("{device}:{channel}")))?;
+        Ok(Sample {
+            device: device.clone(),
+            channel: channel.to_string(),
+            value: v,
+            t: self.sheet.clock,
+        })
     }
 
     fn write(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
@@ -216,29 +283,54 @@ impl MhsClient for QuiltDeviceProfile {
             return Err(MhsError::Unknown(device.clone()));
         }
         self.ensure_not_aborted()?;
-        let cell = self.sheet.cells.get(channel).ok_or_else(|| MhsError::Unknown(format!("{device}:{channel}")))?;
+        let cell = self
+            .sheet
+            .cells
+            .get(channel)
+            .ok_or_else(|| MhsError::Unknown(format!("{device}:{channel}")))?;
         if cell.kind != SheetCellKind::Io {
             return Err(MhsError::BadValue(format!("{channel} is not an IO cell")));
         }
         if cell.destructive && !self.grants.contains(channel) {
-            return Err(MhsError::GrantRequired(format!("{device}:{channel} is destructive")));
+            return Err(MhsError::GrantRequired(format!(
+                "{device}:{channel} is destructive"
+            )));
         }
         self.sheet.set(channel, value.clone())?;
-        Ok(Sample { device: device.clone(), channel: channel.to_string(), value, t: self.sheet.clock })
+        Ok(Sample {
+            device: device.clone(),
+            channel: channel.to_string(),
+            value,
+            t: self.sheet.clock,
+        })
     }
 
     fn run_program(&mut self, steps: Vec<Command>) -> MhsResult<ProgramReceipt> {
         let mut done = 0;
         for s in steps {
             if s.device != self.device_id {
-                return Ok(ProgramReceipt { accepted_steps: done, completed: false, abort_reason: Some(format!("foreign device {}", s.device)) });
+                return Ok(ProgramReceipt {
+                    accepted_steps: done,
+                    completed: false,
+                    abort_reason: Some(format!("foreign device {}", s.device)),
+                });
             }
             match self.write(&s.device, &s.channel, s.value) {
                 Ok(_) => done += 1,
-                Err(e) => return Ok(ProgramReceipt { accepted_steps: done, completed: false, abort_reason: Some(e.to_string()) }),
+                Err(e) => {
+                    return Ok(ProgramReceipt {
+                        accepted_steps: done,
+                        completed: false,
+                        abort_reason: Some(e.to_string()),
+                    })
+                }
             }
         }
-        Ok(ProgramReceipt { accepted_steps: done, completed: true, abort_reason: None })
+        Ok(ProgramReceipt {
+            accepted_steps: done,
+            completed: true,
+            abort_reason: None,
+        })
     }
 
     fn abort(&mut self, device: &DeviceId, reason: &str) -> MhsResult<AbortReceipt> {
@@ -247,14 +339,24 @@ impl MhsClient for QuiltDeviceProfile {
         }
         self.aborted = Some(reason.to_string());
         // FORGET-shaped teardown: park every IO cell at its contract floor.
-        let names: Vec<String> = self.sheet.cells.iter().filter(|(_, c)| c.kind == SheetCellKind::Io).map(|(n, _)| n.clone()).collect();
+        let names: Vec<String> = self
+            .sheet
+            .cells
+            .iter()
+            .filter(|(_, c)| c.kind == SheetCellKind::Io)
+            .map(|(n, _)| n.clone())
+            .collect();
         for n in names {
             if let Some((lo, _)) = self.sheet.cells.get(&n).and_then(|c| c.range) {
                 self.sheet.set(&n, MhsValue::Float(lo)).ok();
             }
         }
         self.grants.clear();
-        Ok(AbortReceipt { device: device.clone(), reason: reason.to_string(), latched: true })
+        Ok(AbortReceipt {
+            device: device.clone(),
+            reason: reason.to_string(),
+            latched: true,
+        })
     }
 
     fn hold_grant(&mut self, device: &DeviceId, channel: &str) -> MhsResult<()> {

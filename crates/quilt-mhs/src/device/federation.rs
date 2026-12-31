@@ -52,11 +52,19 @@ impl MhsClient for FederationLink {
                 Ok(_) => done += 1,
                 Err(e) => {
                     let _ = remote.abort(&s.device, "federated program step rejected");
-                    return Ok(ProgramReceipt { accepted_steps: done, completed: false, abort_reason: Some(e.to_string()) });
+                    return Ok(ProgramReceipt {
+                        accepted_steps: done,
+                        completed: false,
+                        abort_reason: Some(e.to_string()),
+                    });
                 }
             }
         }
-        Ok(ProgramReceipt { accepted_steps: done, completed: true, abort_reason: None })
+        Ok(ProgramReceipt {
+            accepted_steps: done,
+            completed: true,
+            abort_reason: None,
+        })
     }
     fn abort(&mut self, device: &DeviceId, reason: &str) -> MhsResult<AbortReceipt> {
         self.remote.lock().unwrap().abort(device, reason)

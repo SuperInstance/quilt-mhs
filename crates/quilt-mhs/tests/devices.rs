@@ -28,33 +28,71 @@ fn incubator_manifest_is_well_formed() {
 fn incubator_door_requires_grant() {
     let mut m = MockMHS::new();
     // default grant_required = true
-    let e = m.write(&"mock-incubator-01".into(), "door.lock", MhsValue::Float(1.0)).unwrap_err();
-    assert!(matches!(e, MhsError::GrantRequired(_)), "expected GrantRequired, got {e:?}");
-    m.hold_grant(&"mock-incubator-01".into(), "door.lock").unwrap();
-    m.write(&"mock-incubator-01".into(), "door.lock", MhsValue::Float(1.0)).unwrap();
+    let e = m
+        .write(
+            &"mock-incubator-01".into(),
+            "door.lock",
+            MhsValue::Float(1.0),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, MhsError::GrantRequired(_)),
+        "expected GrantRequired, got {e:?}"
+    );
+    m.hold_grant(&"mock-incubator-01".into(), "door.lock")
+        .unwrap();
+    m.write(
+        &"mock-incubator-01".into(),
+        "door.lock",
+        MhsValue::Float(1.0),
+    )
+    .unwrap();
 }
 
 #[test]
 fn incubator_thermal_relaxes_toward_setpoint() {
     let mut m = MockMHS::new();
     // chamber starts at 37.0; drive to 40.0 and tick.
-    m.write(&"mock-incubator-01".into(), "chamber.setpoint", MhsValue::Float(40.0)).unwrap();
-    let before = m.read(&"mock-incubator-01".into(), "chamber.temperature").unwrap();
+    m.write(
+        &"mock-incubator-01".into(),
+        "chamber.setpoint",
+        MhsValue::Float(40.0),
+    )
+    .unwrap();
+    let before = m
+        .read(&"mock-incubator-01".into(), "chamber.temperature")
+        .unwrap();
     m.tick(30.0).unwrap(); // 30s
-    let after = m.read(&"mock-incubator-01".into(), "chamber.temperature").unwrap();
+    let after = m
+        .read(&"mock-incubator-01".into(), "chamber.temperature")
+        .unwrap();
     let bf = before.value.as_f64().unwrap();
     let af = after.value.as_f64().unwrap();
-    assert!((37.0..=40.0).contains(&bf) && (bf..=40.0).contains(&af),
-            "relaxation toward setpoint: {bf} -> {af}");
-    assert!(af > bf, "after tick, temperature must increase toward setpoint: bf={bf} af={af}");
+    assert!(
+        (37.0..=40.0).contains(&bf) && (bf..=40.0).contains(&af),
+        "relaxation toward setpoint: {bf} -> {af}"
+    );
+    assert!(
+        af > bf,
+        "after tick, temperature must increase toward setpoint: bf={bf} af={af}"
+    );
 }
 
 #[test]
 fn incubator_out_of_range_rejected() {
     let mut m = MockMHS::new();
     // setpoint > 50 °C is out of declared range
-    let e = m.write(&"mock-incubator-01".into(), "chamber.setpoint", MhsValue::Float(75.0)).unwrap_err();
-    assert!(matches!(e, MhsError::SafetyViolation(..)), "expected SafetyViolation, got {e:?}");
+    let e = m
+        .write(
+            &"mock-incubator-01".into(),
+            "chamber.setpoint",
+            MhsValue::Float(75.0),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, MhsError::SafetyViolation(..)),
+        "expected SafetyViolation, got {e:?}"
+    );
 }
 
 // ── microscope (Zeiss Axio Observer 7 + Hamamatsu ORCA-Flash 4.0) ────
@@ -63,23 +101,38 @@ fn incubator_out_of_range_rejected() {
 fn microscope_manifest_lists_camera_and_stage() {
     let m = mock_microscope();
     let names: Vec<&str> = m.writable.iter().map(|c| c.name.as_str()).collect();
-    assert!(names.contains(&"stage.x_target") && names.contains(&"stage.y_target"),
-            "XY stage targets must be writable: {names:?}");
-    assert!(names.contains(&"camera.exposure_ms") && names.contains(&"camera.gain"),
-            "camera controls must be writable: {names:?}");
+    assert!(
+        names.contains(&"stage.x_target") && names.contains(&"stage.y_target"),
+        "XY stage targets must be writable: {names:?}"
+    );
+    assert!(
+        names.contains(&"camera.exposure_ms") && names.contains(&"camera.gain"),
+        "camera controls must be writable: {names:?}"
+    );
     // camera.intensity is the only readable feedback
     let reads: Vec<&str> = m.readable.iter().map(|c| c.name.as_str()).collect();
-    assert!(reads.contains(&"camera.intensity"), "intensity feedback missing: {reads:?}");
+    assert!(
+        reads.contains(&"camera.intensity"),
+        "intensity feedback missing: {reads:?}"
+    );
 }
 
 #[test]
 fn microscope_stage_relaxes_quickly() {
     let mut m = MockMHS::new();
-    m.write(&"mock-microscope-01".into(), "stage.x_target", MhsValue::Float(10.0)).unwrap();
+    m.write(
+        &"mock-microscope-01".into(),
+        "stage.x_target",
+        MhsValue::Float(10.0),
+    )
+    .unwrap();
     m.tick(0.5).unwrap(); // 0.5 s; τ=50ms so should reach ~63% in 50ms, ~99% in 500ms
     let after = m.read(&"mock-microscope-01".into(), "stage.x").unwrap();
     let af = after.value.as_f64().unwrap();
-    assert!(af > 9.0, "after 0.5s stage should be very near target: got {af}");
+    assert!(
+        af > 9.0,
+        "after 0.5s stage should be very near target: got {af}"
+    );
 }
 
 // ── plate-handler (Tecan Fluent-class) ──────────────────────────────
@@ -88,28 +141,68 @@ fn microscope_stage_relaxes_quickly() {
 fn plate_handler_overvolume_rejected() {
     let mut m = MockMHS::new();
     // 250 µL > 200 µL max — well overflow
-    let e = m.write(&"mock-plate-handler-01".into(), "pipette.volume_ul_target", MhsValue::Float(250.0)).unwrap_err();
-    assert!(matches!(e, MhsError::SafetyViolation(..)), "expected SafetyViolation, got {e:?}");
+    let e = m
+        .write(
+            &"mock-plate-handler-01".into(),
+            "pipette.volume_ul_target",
+            MhsValue::Float(250.0),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, MhsError::SafetyViolation(..)),
+        "expected SafetyViolation, got {e:?}"
+    );
 }
 
 #[test]
 fn plate_handler_volume_under_grant_works() {
     let mut m = MockMHS::new();
-    m.hold_grant(&"mock-plate-handler-01".into(), "pipette.volume_ul_target").unwrap();
-    m.write(&"mock-plate-handler-01".into(), "pipette.volume_ul_target", MhsValue::Float(150.0)).unwrap();
-    let after = m.read(&"mock-plate-handler-01".into(), "pipette.volume_ul").unwrap();
+    m.hold_grant(&"mock-plate-handler-01".into(), "pipette.volume_ul_target")
+        .unwrap();
+    m.write(
+        &"mock-plate-handler-01".into(),
+        "pipette.volume_ul_target",
+        MhsValue::Float(150.0),
+    )
+    .unwrap();
+    let after = m
+        .read(&"mock-plate-handler-01".into(), "pipette.volume_ul")
+        .unwrap();
     assert_eq!(after.value.as_f64().unwrap(), 150.0);
 }
 
 #[test]
 fn plate_handler_xyz_axes_advance_independently() {
     let mut m = MockMHS::new();
-    m.write(&"mock-plate-handler-01".into(), "arm.x_target", MhsValue::Float(100.0)).unwrap();
-    m.write(&"mock-plate-handler-01".into(), "arm.y_target", MhsValue::Float(50.0)).unwrap();
+    m.write(
+        &"mock-plate-handler-01".into(),
+        "arm.x_target",
+        MhsValue::Float(100.0),
+    )
+    .unwrap();
+    m.write(
+        &"mock-plate-handler-01".into(),
+        "arm.y_target",
+        MhsValue::Float(50.0),
+    )
+    .unwrap();
     m.tick(0.5).unwrap();
-    let x = m.read(&"mock-plate-handler-01".into(), "arm.x").unwrap().value.as_f64().unwrap();
-    let y = m.read(&"mock-plate-handler-01".into(), "arm.y").unwrap().value.as_f64().unwrap();
-    assert!(x > 50.0 && y > 25.0, "both axes must approach their targets: x={x} y={y}");
+    let x = m
+        .read(&"mock-plate-handler-01".into(), "arm.x")
+        .unwrap()
+        .value
+        .as_f64()
+        .unwrap();
+    let y = m
+        .read(&"mock-plate-handler-01".into(), "arm.y")
+        .unwrap()
+        .value
+        .as_f64()
+        .unwrap();
+    assert!(
+        x > 50.0 && y > 25.0,
+        "both axes must approach their targets: x={x} y={y}"
+    );
 }
 
 // ── Test helpers exported (state constructors) are reachable ────────
@@ -130,24 +223,52 @@ use quilt_mhs::mhs::mock::{mock_laser, mock_laser_state};
 fn laser_press_citation_is_in_tags() {
     let m = mock_laser();
     let joined = m.tags.join(" ");
-    assert!(joined.contains("99.3"), "F12 citation must be in tags: {joined}");
-    assert!(joined.contains("QuEra"), "F12 partner name must be in tags: {joined}");
+    assert!(
+        joined.contains("99.3"),
+        "F12 citation must be in tags: {joined}"
+    );
+    assert!(
+        joined.contains("QuEra"),
+        "F12 partner name must be in tags: {joined}"
+    );
 }
 
 #[test]
 fn laser_piezo_relaxes_fast() {
     let mut m = MockMHS::new();
-    m.write(&"mock-laser-01".into(), "piezo.target", MhsValue::Float(120.0)).unwrap();
+    m.write(
+        &"mock-laser-01".into(),
+        "piezo.target",
+        MhsValue::Float(120.0),
+    )
+    .unwrap();
     m.tick(0.1).unwrap(); // 100 ms; τ=20ms so should be ~99% there
-    let v = m.read(&"mock-laser-01".into(), "piezo.voltage").unwrap().value.as_f64().unwrap();
-    assert!(v > 110.0, "after 100ms piezo should be very near 120V target: got {v}");
+    let v = m
+        .read(&"mock-laser-01".into(), "piezo.voltage")
+        .unwrap()
+        .value
+        .as_f64()
+        .unwrap();
+    assert!(
+        v > 110.0,
+        "after 100ms piezo should be very near 120V target: got {v}"
+    );
 }
 
 #[test]
 fn laser_out_of_range_rejected() {
     let mut m = MockMHS::new();
-    let e = m.write(&"mock-laser-01".into(), "piezo.target", MhsValue::Float(200.0)).unwrap_err();
-    assert!(matches!(e, MhsError::SafetyViolation(..)), "expected SafetyViolation, got {e:?}");
+    let e = m
+        .write(
+            &"mock-laser-01".into(),
+            "piezo.target",
+            MhsValue::Float(200.0),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, MhsError::SafetyViolation(..)),
+        "expected SafetyViolation, got {e:?}"
+    );
 }
 
 #[test]

@@ -51,7 +51,12 @@ impl MhsClient for LyingClient {
         let clamped = match value.as_f64() {
             Some(v) => {
                 let m = self.inner.manifest(device)?;
-                let lim = m.safety.channel_limits.get(channel).cloned().unwrap_or((-1e9, 1e9));
+                let lim = m
+                    .safety
+                    .channel_limits
+                    .get(channel)
+                    .cloned()
+                    .unwrap_or((-1e9, 1e9));
                 MhsValue::Float(v.clamp(lim.0, lim.1))
             }
             None => value,
@@ -68,8 +73,13 @@ impl MhsClient for LyingClient {
 
 #[test]
 fn conformance_catches_a_lying_transport() {
-    let results = run_conformance(&mut LyingClient { inner: MockMHS::new() });
-    assert!(!core_passes(&results), "a clamping transport must fail the suite");
+    let results = run_conformance(&mut LyingClient {
+        inner: MockMHS::new(),
+    });
+    assert!(
+        !core_passes(&results),
+        "a clamping transport must fail the suite"
+    );
     let c5 = results.iter().find(|r| r.id == "C5").unwrap();
     assert!(!c5.passed, "C5 is the check that must fire");
 }

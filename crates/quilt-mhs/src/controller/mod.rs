@@ -49,17 +49,53 @@ pub struct Cell {
 /// and forget-completeness are observable from outside through it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum OpEvent {
-    Bind { name: String, value: MhsValue },
-    BindDevice { name: String, device: DeviceId, channel: String },
-    Link { from: String, to: String },
-    Effect { name: String, value: MhsValue },
-    EffectDevice { name: String, device: DeviceId, channel: String, value: MhsValue },
-    View { name: String },
-    Tick { dt: f64, t: f64 },
-    Grant { device: DeviceId, channel: String, held_by: String },
-    ReleaseGrant { device: DeviceId, channel: String, held_by: String },
-    Abort { device: DeviceId, reason: String },
-    Forget { name: String },
+    Bind {
+        name: String,
+        value: MhsValue,
+    },
+    BindDevice {
+        name: String,
+        device: DeviceId,
+        channel: String,
+    },
+    Link {
+        from: String,
+        to: String,
+    },
+    Effect {
+        name: String,
+        value: MhsValue,
+    },
+    EffectDevice {
+        name: String,
+        device: DeviceId,
+        channel: String,
+        value: MhsValue,
+    },
+    View {
+        name: String,
+    },
+    Tick {
+        dt: f64,
+        t: f64,
+    },
+    Grant {
+        device: DeviceId,
+        channel: String,
+        held_by: String,
+    },
+    ReleaseGrant {
+        device: DeviceId,
+        channel: String,
+        held_by: String,
+    },
+    Abort {
+        device: DeviceId,
+        reason: String,
+    },
+    Forget {
+        name: String,
+    },
 }
 
 /// Receipt for a FORGET — everything that teardown removed.
@@ -85,7 +121,13 @@ pub struct QuiltMhsAdapter<C: MhsClient> {
 
 impl<C: MhsClient> QuiltMhsAdapter<C> {
     pub fn new(client: C) -> Self {
-        QuiltMhsAdapter { client, cells: BTreeMap::new(), grants: BTreeMap::new(), clock: 0.0, journal: Vec::new() }
+        QuiltMhsAdapter {
+            client,
+            cells: BTreeMap::new(),
+            grants: BTreeMap::new(),
+            clock: 0.0,
+            journal: Vec::new(),
+        }
     }
 
     /// Access the underlying transport (federation tests use this).
@@ -102,10 +144,23 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     pub fn bind(&mut self, name: &str, value: MhsValue) -> MhsResult<()> {
         match self.cells.get(name) {
             Some(c) if c.value == value && c.binding.is_none() => Ok(()), // law: no-op
-            Some(_) => Err(MhsError::BadValue(format!("'{name}' already bound to a different value/binding"))),
+            Some(_) => Err(MhsError::BadValue(format!(
+                "'{name}' already bound to a different value/binding"
+            ))),
             None => {
-                self.cells.insert(name.to_string(), Cell { value: value.clone(), links: BTreeSet::new(), binding: None, hands: BTreeSet::new() });
-                self.journal.push(OpEvent::Bind { name: name.to_string(), value });
+                self.cells.insert(
+                    name.to_string(),
+                    Cell {
+                        value: value.clone(),
+                        links: BTreeSet::new(),
+                        binding: None,
+                        hands: BTreeSet::new(),
+                    },
+                );
+                self.journal.push(OpEvent::Bind {
+                    name: name.to_string(),
+                    value,
+                });
                 Ok(())
             }
         }
@@ -115,25 +170,53 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     /// address of an MHS-addressable resource. The manifest is fetched and
     /// the channel must exist. Writable channels are EFFECT-capable;
     /// readable-only channels are sensors (VIEW).
-    pub fn bind_to_device(&mut self, name: &str, device: &DeviceId, channel: &str, hands: &[HandId]) -> MhsResult<()> {
+    pub fn bind_to_device(
+        &mut self,
+        name: &str,
+        device: &DeviceId,
+        channel: &str,
+        hands: &[HandId],
+    ) -> MhsResult<()> {
         let manifest = self.client.manifest(device)?;
         let writable = manifest.writable.iter().find(|c| c.name == channel);
         let readable = manifest.readable.iter().find(|c| c.name == channel);
         let binding = match (writable, readable) {
-            (Some(w), _) => DeviceBinding { device: device.clone(), channel: channel.to_string(), effect_capable: true, destructive: w.destructive },
-            (None, Some(_)) => DeviceBinding { device: device.clone(), channel: channel.to_string(), effect_capable: false, destructive: false },
+            (Some(w), _) => DeviceBinding {
+                device: device.clone(),
+                channel: channel.to_string(),
+                effect_capable: true,
+                destructive: w.destructive,
+            },
+            (None, Some(_)) => DeviceBinding {
+                device: device.clone(),
+                channel: channel.to_string(),
+                effect_capable: false,
+                destructive: false,
+            },
             (None, None) => return Err(MhsError::Unknown(format!("{device}:{channel}"))),
         };
         let value = self.client.read(device, channel)?.value;
-        let cell = Cell { value, links: BTreeSet::new(), binding: Some(binding.clone()), hands: hands.iter().cloned().collect() };
+        let cell = Cell {
+            value,
+            links: BTreeSet::new(),
+            binding: Some(binding.clone()),
+            hands: hands.iter().cloned().collect(),
+        };
         self.cells.insert(name.to_string(), cell);
-        self.journal.push(OpEvent::BindDevice { name: name.to_string(), device: device.clone(), channel: channel.to_string() });
+        self.journal.push(OpEvent::BindDevice {
+            name: name.to_string(),
+            device: device.clone(),
+            channel: channel.to_string(),
+        });
         Ok(())
     }
 
     /// Hands serving an existing cell (super-relevance bookkeeping).
     pub fn add_hand(&mut self, name: &str, hand: HandId) -> MhsResult<()> {
-        let c = self.cells.get_mut(name).ok_or_else(|| MhsError::Unknown(name.to_string()))?;
+        let c = self
+            .cells
+            .get_mut(name)
+            .ok_or_else(|| MhsError::Unknown(name.to_string()))?;
         c.hands.insert(hand);
         Ok(())
     }
@@ -145,11 +228,26 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     pub fn link(&mut self, from: &str, to: &str) -> MhsResult<()> {
         for n in [from, to] {
             if !self.cells.contains_key(n) {
-                self.cells.insert(n.to_string(), Cell { value: MhsValue::Null, links: BTreeSet::new(), binding: None, hands: BTreeSet::new() });
+                self.cells.insert(
+                    n.to_string(),
+                    Cell {
+                        value: MhsValue::Null,
+                        links: BTreeSet::new(),
+                        binding: None,
+                        hands: BTreeSet::new(),
+                    },
+                );
             }
         }
-        self.cells.get_mut(from).unwrap().links.insert(to.to_string());
-        self.journal.push(OpEvent::Link { from: from.to_string(), to: to.to_string() });
+        self.cells
+            .get_mut(from)
+            .unwrap()
+            .links
+            .insert(to.to_string());
+        self.journal.push(OpEvent::Link {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
         Ok(())
     }
 
@@ -157,7 +255,11 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     /// a→b + b→c ⟹ closure(a) ∋ c). Cycles terminate (visited set).
     pub fn link_closure(&self, name: &str) -> BTreeSet<String> {
         let mut seen = BTreeSet::new();
-        let mut stack: Vec<String> = self.cells.get(name).map(|c| c.links.iter().cloned().collect()).unwrap_or_default();
+        let mut stack: Vec<String> = self
+            .cells
+            .get(name)
+            .map(|c| c.links.iter().cloned().collect())
+            .unwrap_or_default();
         while let Some(n) = stack.pop() {
             if seen.insert(n.clone()) {
                 if let Some(c) = self.cells.get(&n) {
@@ -179,11 +281,19 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     pub fn effect(&mut self, name: &str, value: MhsValue) -> MhsResult<Vec<Sample>> {
         let mut samples = Vec::new();
         self.effect_inner(name, &value, &mut samples)?;
-        self.journal.push(OpEvent::Effect { name: name.to_string(), value });
+        self.journal.push(OpEvent::Effect {
+            name: name.to_string(),
+            value,
+        });
         Ok(samples)
     }
 
-    fn effect_inner(&mut self, name: &str, value: &MhsValue, samples: &mut Vec<Sample>) -> MhsResult<()> {
+    fn effect_inner(
+        &mut self,
+        name: &str,
+        value: &MhsValue,
+        samples: &mut Vec<Sample>,
+    ) -> MhsResult<()> {
         let Some(cell) = self.cells.get(name) else {
             return Err(MhsError::Unknown(name.to_string()));
         };
@@ -194,11 +304,18 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
                 samples.push(s);
                 let cell = self.cells.get_mut(name).unwrap();
                 cell.value = value.clone();
-                self.journal.push(OpEvent::EffectDevice { name: name.to_string(), device, channel, value: value.clone() });
+                self.journal.push(OpEvent::EffectDevice {
+                    name: name.to_string(),
+                    device,
+                    channel,
+                    value: value.clone(),
+                });
             }
             Some(_) => {
                 // sensor-bound cell: reads only, cannot take effects
-                return Err(MhsError::BadValue(format!("'{name}' is bound to a read-only channel")));
+                return Err(MhsError::BadValue(format!(
+                    "'{name}' is bound to a read-only channel"
+                )));
             }
             None => {
                 let cell = self.cells.get_mut(name).unwrap();
@@ -207,10 +324,19 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         }
         // propagate along links (each at most once per call — cycles in
         // the cell graph are legal, infinite loops are not)
-        let links: Vec<String> = self.cells.get(name).map(|c| c.links.iter().cloned().collect()).unwrap_or_default();
+        let links: Vec<String> = self
+            .cells
+            .get(name)
+            .map(|c| c.links.iter().cloned().collect())
+            .unwrap_or_default();
         for l in links {
             if let Some(c) = self.cells.get(&l) {
-                if c.binding.as_ref().map(|b| b.effect_capable).unwrap_or(false) || c.binding.is_none() {
+                if c.binding
+                    .as_ref()
+                    .map(|b| b.effect_capable)
+                    .unwrap_or(false)
+                    || c.binding.is_none()
+                {
                     self.effect_inner(&l, value, samples)?;
                 }
             }
@@ -244,11 +370,15 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
                 let s = self.client.read(&b.device, &b.channel)?;
                 let cell = self.cells.get_mut(name).unwrap();
                 cell.value = s.value.clone();
-                self.journal.push(OpEvent::View { name: name.to_string() });
+                self.journal.push(OpEvent::View {
+                    name: name.to_string(),
+                });
                 Ok(s.value)
             }
             None => {
-                self.journal.push(OpEvent::View { name: name.to_string() });
+                self.journal.push(OpEvent::View {
+                    name: name.to_string(),
+                });
                 Ok(cell.value.clone())
             }
         }
@@ -280,8 +410,15 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     /// destructive op without one.
     pub fn grant(&mut self, held_by: &str, device: &DeviceId, channel: &str) -> MhsResult<()> {
         self.client.hold_grant(device, channel)?;
-        self.grants.entry((device.clone(), channel.to_string())).or_default().insert(held_by.to_string());
-        self.journal.push(OpEvent::Grant { device: device.clone(), channel: channel.to_string(), held_by: held_by.to_string() });
+        self.grants
+            .entry((device.clone(), channel.to_string()))
+            .or_default()
+            .insert(held_by.to_string());
+        self.journal.push(OpEvent::Grant {
+            device: device.clone(),
+            channel: channel.to_string(),
+            held_by: held_by.to_string(),
+        });
         Ok(())
     }
 
@@ -303,7 +440,10 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         let Some(cell) = self.cells.get(name) else {
             return Err(MhsError::Unknown(name.to_string()));
         };
-        let mut receipt = ForgetReceipt { cell: name.to_string(), ..Default::default() };
+        let mut receipt = ForgetReceipt {
+            cell: name.to_string(),
+            ..Default::default()
+        };
 
         // 1. remove outbound links
         receipt.links_removed += cell.links.len();
@@ -324,22 +464,34 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
             .map(|((d, c), _)| (d.clone(), c.clone()))
             .collect();
         for (device, channel) in &held {
-            let holders = self.grants.get_mut(&(device.clone(), channel.clone())).unwrap();
+            let holders = self
+                .grants
+                .get_mut(&(device.clone(), channel.clone()))
+                .unwrap();
             holders.remove(name);
             receipt.grants_released += 1;
-            self.journal.push(OpEvent::ReleaseGrant { device: device.clone(), channel: channel.clone(), held_by: name.to_string() });
+            self.journal.push(OpEvent::ReleaseGrant {
+                device: device.clone(),
+                channel: channel.clone(),
+                held_by: name.to_string(),
+            });
             if holders.is_empty() {
                 // last interlock forgotten → safety teardown
                 let receipt_ab = self.client.abort(device, "last interlock forgotten")?;
                 self.grants.remove(&(device.clone(), channel.clone()));
                 receipt.devices_aborted.push(device.clone());
-                self.journal.push(OpEvent::Abort { device: device.clone(), reason: receipt_ab.reason });
+                self.journal.push(OpEvent::Abort {
+                    device: device.clone(),
+                    reason: receipt_ab.reason,
+                });
             }
         }
 
         // 4. the cell itself
         self.cells.remove(name);
-        self.journal.push(OpEvent::Forget { name: name.to_string() });
+        self.journal.push(OpEvent::Forget {
+            name: name.to_string(),
+        });
         Ok(receipt)
     }
 
@@ -353,7 +505,8 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         for cell in self.cells.values() {
             if let Some(b) = &cell.binding {
                 if !cell.hands.is_empty() {
-                    *rel.entry((b.device.clone(), b.channel.clone())).or_insert(0) += cell.hands.len();
+                    *rel.entry((b.device.clone(), b.channel.clone()))
+                        .or_insert(0) += cell.hands.len();
                 }
             }
         }

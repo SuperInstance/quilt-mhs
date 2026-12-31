@@ -22,19 +22,30 @@ fn committed_schemas_match_generated() {
         ("mhs-program-receipt.schema.json", "ProgramReceipt"),
         ("mhs-abort-receipt.schema.json", "AbortReceipt"),
     ] {
-        let committed: Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap();
+        let committed: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")),
+        )
+        .unwrap();
         // regenerate from the live types via the same code path as
         // `cargo run --bin gen-schemas`
         let generated = match ty {
-            "DeviceManifest" => serde_json::to_value(schemars::schema_for!(DeviceManifest)).unwrap(),
-            "SafetyEnvelope" => serde_json::to_value(schemars::schema_for!(SafetyEnvelope)).unwrap(),
+            "DeviceManifest" => {
+                serde_json::to_value(schemars::schema_for!(DeviceManifest)).unwrap()
+            }
+            "SafetyEnvelope" => {
+                serde_json::to_value(schemars::schema_for!(SafetyEnvelope)).unwrap()
+            }
             "Command" => serde_json::to_value(schemars::schema_for!(Command)).unwrap(),
             "Sample" => serde_json::to_value(schemars::schema_for!(Sample)).unwrap(),
-            "ProgramReceipt" => serde_json::to_value(schemars::schema_for!(ProgramReceipt)).unwrap(),
+            "ProgramReceipt" => {
+                serde_json::to_value(schemars::schema_for!(ProgramReceipt)).unwrap()
+            }
             _ => serde_json::to_value(schemars::schema_for!(AbortReceipt)).unwrap(),
         };
-        assert_eq!(committed, generated, "{name} drifted from types — run `cargo run --bin gen-schemas`");
+        assert_eq!(
+            committed, generated,
+            "{name} drifted from types — run `cargo run --bin gen-schemas`"
+        );
     }
 }
 
@@ -45,8 +56,16 @@ fn manifest_round_trips() {
     let back: DeviceManifest = serde_json::from_str(&json).unwrap();
     assert_eq!(m, back);
     // the envelope and a sample too
-    let s = Sample { device: "d".into(), channel: "c".into(), value: MhsValue::Float(1.5), t: 2.0 };
-    assert_eq!(serde_json::from_str::<Sample>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    let s = Sample {
+        device: "d".into(),
+        channel: "c".into(),
+        value: MhsValue::Float(1.5),
+        t: 2.0,
+    };
+    assert_eq!(
+        serde_json::from_str::<Sample>(&serde_json::to_string(&s).unwrap()).unwrap(),
+        s
+    );
 }
 
 #[test]
@@ -58,9 +77,13 @@ fn examples_parse_into_types() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let v: Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         // every example declares which type it exemplifies
-        let ty = v["$type"].as_str().expect("examples carry a $type discriminator").to_string();
+        let ty = v["$type"]
+            .as_str()
+            .expect("examples carry a $type discriminator")
+            .to_string();
         match ty.as_str() {
             "DeviceManifest" => {
                 let _: DeviceManifest = serde_json::from_value(v).unwrap();
