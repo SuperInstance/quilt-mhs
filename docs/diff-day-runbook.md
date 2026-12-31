@@ -16,7 +16,7 @@ Don't merge anything new until the diff lands. The blast radius is
 small (`mhs/types.rs` + the new `MhsClient` impl), but the new
 *types* may rename fields the controller side already uses.
 
-## T+15m — walk F1..F19 in MHS-SPEC-WATCH.md
+## T+15m — walk the F-n table in MHS-SPEC-WATCH.md
 
 Open `MHS-SPEC-WATCH.md` §1 (the F-n table). For each row, mark
 `confirmed` / `corrected` / `new`. A `corrected` row means the press
@@ -31,7 +31,7 @@ Pay special attention to:
 - **F19 (EU regulation)** — if real, `destructive_requires_grant`
   may be mandatory, not optional.
 
-## T+1h — walk A-1..A-10
+## T+1h — walk the A-n table
 
 Each assumption in `MHS-SPEC-WATCH.md` §2 names the **exact code
 that changes** when the guess is wrong. Walk them in order. For each:
@@ -42,7 +42,7 @@ that changes** when the guess is wrong. Walk them in order. For each:
 4. Add a one-line comment citing the spec section.
 5. Remove the `A-n` tag if the guess is now confirmed.
 
-The A-1..A-10 column is the **whole blast radius** of assumption
+The A-n column is the **whole blast radius** of assumption
 changes. If you touch any other file, you're doing more than
 diff-day.
 
@@ -58,7 +58,12 @@ everyone who doesn't enable it.
 pub struct OfficialClient { /* whatever the SDK needs */ }
 
 #[cfg(feature = "mhs-official")]
-impl MhsClient for OfficialClient { /* 9 methods, delegates to SDK */ }
+impl MhsClient for OfficialClient {
+    // six required methods: discover, manifest, read, write,
+    // run_program, abort — each delegates to the SDK
+    // override the three defaults (hold_grant, release_grant, poll)
+    // only where the SDK has the surface
+}
 ```
 
 The trait is the seam. The controller, the device profile, the
@@ -79,7 +84,10 @@ cargo test --test conformance  # without the feature
 
 `core_passes` should be identical. Assumption-flagged checks may
 differ — that's expected; update the `A-n` tag to "confirmed by
-real spec" or "wrong, fixed in commit XYZ".
+real spec" or "wrong, fixed in commit XYZ". A check that reports it
+was *skipped* (the transport cannot exercise it) is neither a pass
+nor a failure: read its reason and decide whether the SDK needs a
+new A-tag for the behavior it could not show.
 
 ## T+4h — regenerate the JSON schemas
 
@@ -101,7 +109,9 @@ cargo test --features mhs-official --test laws
 The 5+1+1 laws must pass against the real spec too. They are
 properties of the *adapter* (the BIND journal, the LINK closure,
 the VIEW purity, the TICK monotonicity, the FORGET receipt), not of
-the device. If a law fails, the adapter is wrong, not the device.
+the device. If a law fails, check first whether the transport broke a
+guarantee the law assumes — reads are pure, `poll` only moves time
+forward — before concluding that the adapter is wrong.
 
 ## T+5h — run the federation test
 
@@ -110,24 +120,32 @@ cargo test --features mhs-official --test federation
 ```
 
 The federation test runs two `QuiltDeviceProfile`s against each other
-through `FederationLink`. If the real spec changes the device
-profile, federation is where the breakage shows up first.
+through `FederationLink`. It does not touch the official client — the
+device profile is its own transport — so it is a regression check that
+the vocabulary changes in `mhs/types.rs` did not break the substrate
+side, not a test of the new transport.
 
 ## T+6h — update the spec-watch + bump the crate
 
 ```bash
 # Update each F-n row in MHS-SPEC-WATCH.md with the new fact
 # Update each A-n row with confirmed/wrong status
-# Bump the crate version (0.1.0 -> 0.2.0 if any A-n was wrong;
-#                         0.1.0 -> 0.1.1 if only additive changes)
+# Bump the crate version per Semantic Versioning: a wrong A-n changes
+# behavior, so it is at least a minor bump; only-additive changes are a
+# patch. Read the current version from Cargo.toml; do not hardcode one.
 git add -A
-git commit -m "Phase 215 diff-day: real MHS spec landed
+git commit -m "Adapt to the published MHS specification
 
-F1..F19 walked, A1..A10 walked, mhs-official feature added,
-all 22 + 9 new tests green, schemas regenerated, crate bumped."
-git tag -a v0.2.0
+Walk every F-n and A-n row in MHS-SPEC-WATCH.md, add the mhs-official
+feature and its MhsClient impl, reconcile mhs/types.rs with the official
+schema, regenerate schemas/, bump the crate. Full test suite green."
+git tag -a v<new-version>
 git push origin main --tags
 ```
+
+Do not put a test count in the commit message; it is stale the moment
+the next test lands. "Full test suite green" is the claim you can stand
+behind.
 
 ## T+6h+1 — write a one-paragraph CHANGELOG entry
 
@@ -149,11 +167,14 @@ turning it off leaves the build working.
 
 ## The polyformalism promise
 
-The seam is the trait. The day the real spec lands, **one file
-changes** (`mhs/official.rs` + a feature flag). Every other
-component — the controller, the device profile, the federation, the
-conformance suite, the laws, the schemas — runs unchanged.
+The seams are the trait and the types. The day the real spec lands,
+**two source files change**: `mhs/official.rs` (the new `MhsClient` impl,
+behind a feature flag) for the behavioral seam, and `mhs/types.rs` for
+the vocabulary seam — field names reconciled with the official schema,
+followed by `cargo run --bin gen-schemas` so `schemas/` matches. Every
+other component — the controller, the device profile, the federation,
+the conformance suite, the laws — runs unchanged.
 
 That's what "real on every component" means: not that we wrote more
-code, but that the existing code absorbed the real spec with one
-file's worth of change.
+code, but that the existing code absorbed the real spec without any of
+its components needing to know.

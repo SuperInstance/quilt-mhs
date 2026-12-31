@@ -1,6 +1,7 @@
 # MHS-SPEC-WATCH — every public fact and every assumption, one diff away from the real spec
 
-Last updated: 2026-08-27 (day of announcement). This file exists so that the
+Last updated: 2026-12-31 (A-11..A-18 added for the 0.2 "runnable lab" work, all now implemented;
+the F-table is unchanged since 2026-08-27). This file exists so that the
 day Anthropic publishes the real MHS specification/SDK, we diff our design
 against it in minutes: every press-sourced fact below carries its source and
 date; every guess we made carries an **A-n tag** and points at the code that
@@ -69,8 +70,16 @@ doc-comments repeat the A-tag at the point of use.
 | A-6 | There is a per-device abort/estop surface; after abort the device refuses writes until an operator clears it. | F2 (safely operate) + F8 (limits enforced) + partner fault-recovery stories imply a stop path; exact surface unknown. | `MhsClient::abort`, `AbortReceipt`; conformance C8 |
 | A-7 | Destructive channels exist and are gated by an acquirable, revocable grant (hold/release) at the transport. | Our forking rule (no destructive op without explicit grant) needs a seam; MHS "safety limits will be enforced" (F8) suggests enforcement lives in the driver. | `MhsClient::hold_grant`/`release_grant` |
 | A-8 | A transport-level step/drain call advances the machine's control loop (sync seam for TICK). | Real devices loop asynchronously; quilt's TICK is synchronous. | `MhsClient::poll` |
-| A-9 | Abort parks writable channels at the safe end of their range. | A safe default for mocks; real devices define their own park behavior. | `MockMHS::abort`, `QuiltDeviceProfile::abort` |
+| A-9 | Abort parks every writable channel at its **park value**: zero when the channel's bound contains zero (a joint rests at 0°), otherwise that bound's floor — its `range`, or the limit in `channel_limits` when there is no range (a heater or pump goes to its minimum); a channel with no numeric axis parks where its manifest **declares** (`Channel.park`), because the safe end of a boolean is a fact about the machine and not a library default — a scram parks engaged, an enable parks off. The value the stop leaves is one a command write would have been accepted for: `DeviceManifest::park_of` computes it and `envelope_allows` gates it, and an enum parks only at an exact in-range variant index. A writable channel with no such value is an invalid manifest. | A safe default for mocks; commanding a symmetric-range mechanism to its negative limit on an estop is a move, not a park. Real devices declare their own park behavior. | `mhs/types.rs::Channel::park_value`, `MockMHS::abort`, `QuiltDeviceProfile::abort`; conformance C9 |
 | A-10 | The interlock/abort relationship (forgetting the last grant aborts the device) is OUR policy, not MHS's. | FORGET_completeness demands teardown semantics; MHS may specify different ones. | `controller::QuiltMhsAdapter::forget` |
+| A-11 | The reference file carries a **type vocabulary** per channel: number, bool, text, enum (`ChannelKind`), and a device refuses a value of the wrong kind. Enum values written by name are not checked against an allowed set. An enum's *index* is a numeric axis, so a writable enum needs a `range` or a limit exactly as a number does, and it parks only at an exact in-range index (a fractional or out-of-range floor is a refused manifest, not a truncated one). | F8 says the reference file lists "what can be adjusted"; a setpoint that accepts a string has no envelope. Press gives no type vocabulary. | `mhs/types.rs::ChannelKind`, `SimDevice::enforce`, `QuiltDeviceProfile::write`; `mhs-device-manifest.schema.json` |
+| A-12 | The envelope (kind, range, limit, write rate) is checked **before** the interlock grant, and a rejected write changes nothing — not even the write-rate state. | An out-of-limit value is wrong regardless of who asks; the order decides which error an agent is sent to recover from. | `SimDevice::enforce`, `QuiltDeviceProfile::write`; conformance C5, C16 |
+| A-13 | An **abort drops every grant on the device**; the first abort's reason is the one kept; a grant cannot be held "through" a latch. | A latch that preserved interlocks would let a destructive write fire the moment an operator cleared it. | `MockMHS::abort`, `QuiltDeviceProfile::abort`, `controller::QuiltMhsAdapter::forget` |
+| A-14 | A manifest whose writable numeric-axis channels (`number`, or an `enum` index) lack a range or limit, whose writable channels have no value their own envelope accepts (no declared `park` on a `bool`/`text`, a `park` outside the range or limit, an enum floor that is not an exact index), whose ranges are inverted, or whose destructive channels do not require grants is **invalid** and must not be served. | Our rule, not MHS's: "limits will be enforced" (F8) is meaningless if a writable channel can declare none. | `mhs/types.rs::DeviceManifest::validate`, `ManifestError` |
+| A-15 | **Fault injection** (`disturb`) is a simulator/operator affordance: it sets a channel's value without asking the envelope. It is never exposed to agents. | Physics (a door blowing open, a laser losing lock) does not ask permission; scenarios need to inject it. | `MockMHS::disturb` |
+| A-16 | Newline-delimited JSON request/response over stdin/stdout is the **process boundary** for "CLI" and "code files" (F9), so any language can be a transport. | F9 names three mechanisms; a line protocol is the lowest-common-denominator shape across Python/Node/Bash drivers. | `mhs::wire` (`WireServer`, `WireClient`, the method and error tables in its module docs); `tests/wire.rs` proves conformance is identical direct vs over the wire |
+| A-17 | MCP is served over stdio (JSON-RPC 2.0, newline-delimited) with tools named `mhs_<method>`: discover, manifest, read, write, run_program, abort, grant, release_grant, preflight, poll. No fault-injection tool exists. | F3/F9 name MCP as the headline mechanism; tool names and the tool/argument shapes are ours. | `quilt_mhs::mcp` (`McpServer`, `mcp::tools`); `tests/mcp.rs` proves conformance through MCP is identical to direct |
+| A-18 | **Preflight** answers "would this write be accepted?" without touching the device — from the manifest by default, from the real envelope on simulators. | Agents need a dry-run before commanding destructive or slow hardware; not an announced primitive. | `MhsClient::preflight`, `PreflightReport`; `Lab::preflight` |
 
 ## Part 3 — Diff-day procedure
 
@@ -78,12 +87,14 @@ The day the spec drops:
 
 1. Re-run the press table above against the real spec; mark F-n confirmed /
    corrected.
-2. Walk A-1..A-10; for each, the "code that changes" column is the whole
+2. Walk every A-tag; for each, the "code that changes" column is the whole
    blast radius — everything else in this repo sits behind the
    `MhsClient`/`QuiltDeviceProfile` ports.
 3. Implement `MhsClient` for the official SDK (one file), run
-   `run_conformance` (C1..C8). Core checks failing = real disagreements;
-   assumption-flagged checks failing = expected, update the A-tag.
+   `run_conformance` (C1..C17). Core checks failing = real disagreements;
+   assumption-flagged checks failing = expected, update the A-tag. A check
+   the SDK cannot exercise is reported as skipped with its reason — read
+   the reasons, do not treat a skip as agreement.
 4. `cargo run --bin gen-schemas`, diff `schemas/` against the official
    schema; reconcile field names.
 5. Update this file's tables; bump the crate; PORTING.md §"Swapping the

@@ -1,0 +1,97 @@
+# Continuous integration for quilt-mhs.
+#
+# Every pull request and push to main runs: formatting, clippy, the full
+# test suite on stable AND on the minimum supported Rust, a strict
+# rustdoc build, and a publish dry-run of both crates. Schemas are
+# drift-checked by `tests/schemas.rs`, so a type change without
+# `cargo run --bin gen-schemas` fails the suite. What CI does not prove
+# is listed in docs/RELEASING.md.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  format:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets --all-features
+
+  test-stable:
+    name: test (stable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --all-features
+
+  test-msrv:
+    name: test (MSRV)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.75.0"
+      # The library only: the CLI crate follows clap's MSRV (see its
+      # Cargo.toml) and is covered by the stable job above.
+      - run: cargo test -p quilt-mhs --all-features
+
+  docs:
+    name: rustdoc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo doc -p quilt-mhs --no-deps --all-features --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  # What crates.io would receive, built from the packaged tree rather than
+  # from the checkout. Nothing is uploaded: every command is a list or a
+  # dry run. See docs/RELEASING.md for the real release steps.
+  publish:
+    name: publish (dry-run)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # The file list is the contract: the library sources and examples,
+      # README and LICENSE, and nothing from tests/ or src/bin/. Read it
+      # when it changes.
+      - run: cargo package -p quilt-mhs --allow-dirty --list
+      # Packages the library and builds the packaged crate. This reads the
+      # crates.io index, so it needs the network; if the runner is configured
+      # offline, set CARGO_NET_OFFLINE=false for this step.
+      - run: cargo publish --dry-run -p quilt-mhs --allow-dirty
+      # The published CLI depends on the published library, which is not on
+      # crates.io until the first release, so packaging it resolves the
+      # dependency to the checkout through a patch that exists for this
+      # command only. Dry run ONLY: with this --config a real publish would
+      # upload a lock file that names a local path.
+      - run: cargo package -p quilt-mhs-cli --allow-dirty --list
+      - run: >-
+          cargo publish --dry-run -p quilt-mhs-cli --allow-dirty
+          --config "patch.crates-io.quilt-mhs.path='${{ github.workspace }}/crates/quilt-mhs'"

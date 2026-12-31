@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "DeviceManifest",
-  "description": "The \"reference file\" concept from the announcement: what the device is, what it can measure, what can be adjusted, which limits are enforced, plus the natural-language `tags` the announcement describes (e.g. the weight of a robot arm, stored as text rather than code).",
+  "description": "The \"reference file\" concept from the announcement: what the device is, what it can measure, what can be adjusted, which limits are enforced, plus the natural-language `tags` the announcement describes (e.g. the weight of a robot arm, stored as text rather than code).\n\nA manifest is a claim; [`DeviceManifest::validate`] is how you check the claim is internally consistent before trusting it as an envelope.",
   "type": "object",
   "required": [
     "device_id",
@@ -15,22 +15,31 @@
   ],
   "properties": {
     "device_id": {
+      "description": "Stable device identifier, unique on the transport, e.g. `mock-arm-01`. Every `Command`, `Sample` and `AbortReceipt` names the device by this string.",
       "type": "string"
     },
     "firmware": {
+      "description": "Firmware version string. Informational.",
       "type": "string"
     },
     "model": {
+      "description": "Vendor model name, e.g. \"MockArm S1\". Informational.",
       "type": "string"
     },
     "readable": {
+      "description": "Channels the agent may read. A channel listed here and in `writable` is a read/write channel (an IO cell, a sensor with a setpoint); that is the normal shape, not a duplicate.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/Channel"
       }
     },
     "safety": {
-      "$ref": "#/definitions/SafetyEnvelope"
+      "description": "The limits the device will enforce, whatever an agent asks for.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/SafetyEnvelope"
+        }
+      ]
     },
     "tags": {
       "description": "Natural-language knowledge the announcement says users (or an interviewing agent) write into the driver. Preserved verbatim.",
@@ -44,15 +53,17 @@
       "type": "string"
     },
     "writable": {
+      "description": "Channels the agent may write. The device enforces each channel's declared `range` and any `safety.channel_limits` entry on write.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/Channel"
       }
     }
   },
+  "additionalProperties": false,
   "definitions": {
     "Channel": {
-      "description": "A channel on a device — the addressable read/write surface. Press names read (\"get temperature\") and write (\"set temperature\") as the core primitives; a device offers named channels for each.",
+      "description": "A channel on a device — the addressable read/write surface. Press names read (\"get temperature\") and write (\"set temperature\") as the core primitives; a device offers named channels for each.\n\n`Default` is a `Number` channel with no name — meant only as a base for `Channel { name, .., ..Default::default() }` literals.",
       "type": "object",
       "required": [
         "name",
@@ -64,9 +75,29 @@
           "default": false,
           "type": "boolean"
         },
+        "kind": {
+          "description": "The shape of value this channel accepts. Defaults to [`ChannelKind::Number`] so manifests written before this field existed keep their meaning.",
+          "default": "number",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ChannelKind"
+            }
+          ]
+        },
         "name": {
           "description": "Channel name, e.g. `bath.setpoint`, `joint1.target`.",
           "type": "string"
+        },
+        "park": {
+          "description": "The value an abort parks this channel at. It is required for the kinds with no numeric axis to fall back on (`Bool`, `Text`) and optional elsewhere, where the bound supplies the floor.\n\nThe safe end of a boolean is the vendor's to know and nobody else's: parking an enable at `false` is right for a laser and dead wrong for a scram, which parks ENGAGED. So it is declared, never guessed — see [`Self::park_as_value`] and [`ManifestError::UnparkableWritable`].\n\nA declared park must be a value this channel would accept from a command: its kind, its declared range, and the limit the envelope enforces. A park outside the range (`range: [0, 10]`, `park: 9999.0`) is not a safe end, it is an estop that drives the mechanism past its own bound, and [`validate`](DeviceManifest::validate) refuses the manifest.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MhsValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "range": {
           "description": "Declared numeric range, if any. The MHS driver \"enforces\" safety limits (press, 2026-08-27); we model enforcement per channel.",
@@ -98,7 +129,107 @@
           "description": "Whether the agent may write this channel (readable channels are listed in the manifest's `readable` set).",
           "type": "boolean"
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "ChannelKind": {
+      "description": "What kind of value a channel accepts. This is the vocabulary the device uses to refuse a value of the wrong shape — a setpoint that accepts `Str(\"hot\")` has no envelope at all. Assumption A-1: the real spec's reference file will carry its own type vocabulary; this is the least-commitment version of it.",
+      "oneOf": [
+        {
+          "description": "A number (`Int` or `Float`). May declare a `range` and/or a channel limit; validation requires at least one of the two on every writable number channel.",
+          "type": "string",
+          "enum": [
+            "number"
+          ]
+        },
+        {
+          "description": "A boolean (`Bool`). Shutter open/closed, scram, enable.",
+          "type": "string",
+          "enum": [
+            "bool"
+          ]
+        },
+        {
+          "description": "Free text (`Str`). Sample IDs, log lines, operator notes.",
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        },
+        {
+          "description": "One of a fixed set of values, written as `Int` (index) or `Str` (name). Objective position, plate-slot selection. May declare a `range` to bound the index.",
+          "type": "string",
+          "enum": [
+            "enum"
+          ]
+        }
+      ]
+    },
+    "MhsValue": {
+      "description": "A scalar value crossing the MHS boundary. Deliberately tiny: the press surface is \"read\" (get temperature) / \"write\" (set temperature) style primitives, so scalars plus null cover the announced shape without inventing container semantics.",
+      "oneOf": [
+        {
+          "description": "No value: a channel that has never been written, or a local cell before its first bind. Not a number — every channel kind refuses a `Null` write.",
+          "type": "string",
+          "enum": [
+            "Null"
+          ]
+        },
+        {
+          "description": "A boolean. Shutter open/closed, scram, enable.",
+          "type": "object",
+          "required": [
+            "Bool"
+          ],
+          "properties": {
+            "Bool": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A signed integer. [`MhsValue::from_json`] picks this variant whenever a JSON number is written without a fraction or exponent and fits in `i64` (`65` is `Int`; `65.0` is `Float`).",
+          "type": "object",
+          "required": [
+            "Int"
+          ],
+          "properties": {
+            "Int": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A floating-point number. The envelope refuses non-finite floats (NaN, ±∞) at the write boundary: NaN compares false against every bound, so it slips past any check phrased as \"greater than the limit\", and once it reaches a device clock or a lagging channel it never leaves.",
+          "type": "object",
+          "required": [
+            "Float"
+          ],
+          "properties": {
+            "Float": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Free text. Sample IDs, log lines, operator notes.",
+          "type": "object",
+          "required": [
+            "Str"
+          ],
+          "properties": {
+            "Str": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "SafetyEnvelope": {
       "description": "Safety envelope a device declares and enforces. The announcement says the MHS driver produces a reference file describing \"what it can measure, what can be adjusted, and what safety limits will be enforced\" — this is our concretization of that sentence.",
@@ -145,7 +276,8 @@
             "format": "double"
           }
         }
-      }
+      },
+      "additionalProperties": false
     }
   }
 }

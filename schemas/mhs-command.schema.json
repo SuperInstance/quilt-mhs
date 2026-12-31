@@ -10,13 +10,20 @@
   ],
   "properties": {
     "channel": {
+      "description": "Target channel; must be in the device's `writable` list.",
       "type": "string"
     },
     "device": {
+      "description": "Target device (its `device_id`).",
       "type": "string"
     },
     "value": {
-      "$ref": "#/definitions/MhsValue"
+      "description": "The value to write; the device enforces its envelope on it.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/MhsValue"
+        }
+      ]
     }
   },
   "definitions": {
@@ -24,12 +31,14 @@
       "description": "A scalar value crossing the MHS boundary. Deliberately tiny: the press surface is \"read\" (get temperature) / \"write\" (set temperature) style primitives, so scalars plus null cover the announced shape without inventing container semantics.",
       "oneOf": [
         {
+          "description": "No value: a channel that has never been written, or a local cell before its first bind. Not a number — every channel kind refuses a `Null` write.",
           "type": "string",
           "enum": [
             "Null"
           ]
         },
         {
+          "description": "A boolean. Shutter open/closed, scram, enable.",
           "type": "object",
           "required": [
             "Bool"
@@ -42,6 +51,7 @@
           "additionalProperties": false
         },
         {
+          "description": "A signed integer. [`MhsValue::from_json`] picks this variant whenever a JSON number is written without a fraction or exponent and fits in `i64` (`65` is `Int`; `65.0` is `Float`).",
           "type": "object",
           "required": [
             "Int"
@@ -55,6 +65,7 @@
           "additionalProperties": false
         },
         {
+          "description": "A floating-point number. The envelope refuses non-finite floats (NaN, ±∞) at the write boundary: NaN compares false against every bound, so it slips past any check phrased as \"greater than the limit\", and once it reaches a device clock or a lagging channel it never leaves.",
           "type": "object",
           "required": [
             "Float"
@@ -68,6 +79,7 @@
           "additionalProperties": false
         },
         {
+          "description": "Free text. Sample IDs, log lines, operator notes.",
           "type": "object",
           "required": [
             "Str"

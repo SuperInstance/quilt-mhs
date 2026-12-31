@@ -1,19 +1,47 @@
 {
-  "$type": "Program",
-  "device": "mock-microscope-01",
-  "description": "Multi-well scan with autofocus: move XY to 3 well positions, focus Z at each, snap the camera. This is the 'tile-and-shoot' canonical for high-content screening.",
-  "all_or_abort": true,
+  "$type": "Scenario",
+  "name": "microscope 2x2 tile scan",
+  "description": "A tile-and-shoot scan on the inverted microscope: focus, then visit the four wells of a 2x2 block (9 mm apart, the well spacing of a 96-well plate), then park the stage. Read is position (stage.x, stage.y, objective.z); write is a move target, and the axis relaxes toward its target with a 50 ms time constant (20 ms for focus), so every move is followed by 0.5 s — ten time constants — before the position is checked. The stage targets accept at most 50 commands per second, which is why a tick sits between two moves of the same axis. Camera exposure and gain are set once; the mock's camera.intensity is a fixed 1200 counts with no optics behind it, so the scan asserts positions only. Nothing on this device is destructive — a misplaced move is slow, not unsafe — so no grant is needed. The park at the end is one local cell linked to both stage targets: a single effect on it reaches both axes.",
+  "transport": "mock",
   "steps": [
-    { "device": "mock-microscope-01", "channel": "stage.x_target",     "value": { "Float": 10.0  } },
-    { "device": "mock-microscope-01", "channel": "stage.y_target",     "value": { "Float": 5.0   } },
-    { "device": "mock-microscope-01", "channel": "objective.z_target", "value": { "Float": 0.012 } },
-    { "device": "mock-microscope-01", "channel": "camera.exposure_ms", "value": { "Float": 50.0  } },
-    { "device": "mock-microscope-01", "channel": "stage.x_target",     "value": { "Float": 19.0  } },
-    { "device": "mock-microscope-01", "channel": "stage.y_target",     "value": { "Float": 5.0   } },
-    { "device": "mock-microscope-01", "channel": "objective.z_target", "value": { "Float": 0.012 } },
-    { "device": "mock-microscope-01", "channel": "stage.x_target",     "value": { "Float": 10.0  } },
-    { "device": "mock-microscope-01", "channel": "stage.y_target",     "value": { "Float": 14.0  } },
-    { "device": "mock-microscope-01", "channel": "objective.z_target", "value": { "Float": 0.012 } }
-  ],
-  "expected_receipt": { "accepted_steps": 10, "completed": true, "abort_reason": null }
+    { "op": "bind_device", "cell": "x",         "device": "mock-microscope-01", "channel": "stage.x" },
+    { "op": "bind_device", "cell": "y",         "device": "mock-microscope-01", "channel": "stage.y" },
+    { "op": "bind_device", "cell": "z",         "device": "mock-microscope-01", "channel": "objective.z" },
+    { "op": "bind_device", "cell": "x_target",  "device": "mock-microscope-01", "channel": "stage.x_target" },
+    { "op": "bind_device", "cell": "y_target",  "device": "mock-microscope-01", "channel": "stage.y_target" },
+    { "op": "bind_device", "cell": "z_target",  "device": "mock-microscope-01", "channel": "objective.z_target" },
+    { "op": "bind_device", "cell": "exposure",  "device": "mock-microscope-01", "channel": "camera.exposure_ms" },
+    { "op": "bind_device", "cell": "gain",      "device": "mock-microscope-01", "channel": "camera.gain", "hands": ["curator"] },
+
+    { "op": "effect", "cell": "exposure", "value": 50.0, "expect": { "near": [50.0, 0.001] } },
+    { "op": "effect", "cell": "gain",     "value": 2.0,  "expect": { "near": [2.0, 0.001] } },
+    { "op": "effect", "cell": "z_target", "value": 0.012 },
+
+    { "op": "effect", "cell": "x_target", "value": 10.0 },
+    { "op": "effect", "cell": "y_target", "value": 5.0 },
+    { "op": "tick", "dt": 0.5 },
+    { "op": "view", "cell": "x", "expect": { "near": [10.0, 0.001] } },
+    { "op": "view", "cell": "y", "expect": { "near": [5.0, 0.001] } },
+
+    { "op": "effect", "cell": "x_target", "value": 19.0 },
+    { "op": "tick", "dt": 0.5 },
+    { "op": "view", "cell": "x", "expect": { "near": [19.0, 0.001] } },
+
+    { "op": "effect", "cell": "y_target", "value": 14.0 },
+    { "op": "tick", "dt": 0.5 },
+    { "op": "view", "cell": "y", "expect": { "near": [14.0, 0.001] } },
+
+    { "op": "effect", "cell": "x_target", "value": 10.0 },
+    { "op": "tick", "dt": 0.5 },
+    { "op": "view", "cell": "x", "expect": { "near": [10.0, 0.001] } },
+    { "op": "view", "cell": "z", "expect": { "near": [0.012, 0.0001] } },
+
+    { "op": "bind", "cell": "park", "value": 0.0 },
+    { "op": "link", "from": "park", "to": "x_target" },
+    { "op": "link", "from": "park", "to": "y_target" },
+    { "op": "effect", "cell": "park", "value": 0.0 },
+    { "op": "tick", "dt": 0.5 },
+    { "op": "view", "cell": "x", "expect": { "near": [0.0, 0.001] } },
+    { "op": "view", "cell": "y", "expect": { "near": [0.0, 0.001] } }
+  ]
 }

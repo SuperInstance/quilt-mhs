@@ -10,6 +10,7 @@
   ],
   "properties": {
     "device": {
+      "description": "The device that was aborted (its `device_id`).",
       "type": "string"
     },
     "latched": {
@@ -17,6 +18,7 @@
       "type": "boolean"
     },
     "reason": {
+      "description": "The caller's reason, recorded verbatim (e.g. \"last interlock forgotten\", \"program step rejected\").",
       "type": "string"
     }
   }

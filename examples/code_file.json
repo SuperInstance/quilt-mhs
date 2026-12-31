@@ -1,22 +1,33 @@
 {
-  "$type": "Program",
-  "device": "mock-arm-01",
-  "all_or_abort": true,
-  "description": "F10 — chained driver commands the device runs without per-step agent reasoning. This is the 'code file' surface: deterministic, all-or-abort, the agent hands the file to the device and the device executes.",
+  "$type": "Scenario",
+  "name": "code file: a pick-and-place recipe, all-or-abort",
+  "description": "The code-file surface (F10): the agent hands the device a recipe and the device runs it without the agent reasoning at every step; a rejected step latches every device the program touched. First the two refusals the recipe has to respect, each stated as an expectation on a failing step: 250 deg on joint1.target is outside the +/-90 deg envelope and is refused with safety_violation before the interlock is even consulted, and a close of the (destructive) gripper without an interlock grant is refused with grant_required. Then the agent takes the grant on gripper.cmd and hands over a two-step recipe — move to 30 deg, close — which completes; after 3 s (five time constants of 0.6 s) the joint reads 29.798 deg. The second recipe carries a typo, gripper.cmd 1.5 where the range is 0..1: the device accepts the first step, refuses the second and latches, so the program reports completed = false. A latched arm refuses writes (aborted); its targets were parked at 0 deg by the latch, so the joint coasts from 29.798 deg to 0.2 deg over the next 3 s. Forgetting the grant cell afterwards finds the transport already latched and keeps the first reason. joint1.target accepts at most 10 commands per second, which is why no program writes it twice.",
+  "transport": "mock",
   "steps": [
-    { "device": "mock-arm-01", "channel": "gripper.cmd",   "value": { "Float": 0.0  }, "note": "open gripper" },
-    { "device": "mock-arm-01", "channel": "joint1.target", "value": { "Float": 30.0 }, "note": "move to pick" },
-    { "device": "mock-arm-01", "channel": "joint1.target", "value": { "Float": -15.0 }, "note": "move to place" },
-    { "device": "mock-arm-01", "channel": "gripper.cmd",   "value": { "Float": 1.0  }, "note": "close gripper (destructive; requires hold_grant first)" }
-  ],
-  "interlocks": {
-    "hold_grant": ["gripper.cmd"],
-    "release_grant_after": true,
-    "note": "F9's code-files story: the agent pre-bakes the recipe; the device runs it without reasoning at every step."
-  },
-  "expected_receipt": {
-    "accepted_steps": 4,
-    "completed": true,
-    "abort_reason": null
-  }
+    { "op": "bind_device", "cell": "joint",  "device": "mock-arm-01", "channel": "joint1.target", "hands": ["curator"] },
+    { "op": "bind_device", "cell": "angle",  "device": "mock-arm-01", "channel": "joint1.angle" },
+    { "op": "bind_device", "cell": "grip",   "device": "mock-arm-01", "channel": "gripper.cmd" },
+
+    { "op": "effect", "cell": "joint", "value": 250.0, "expect": { "error": "safety_violation" } },
+    { "op": "effect", "cell": "grip",  "value": 1.0,   "expect": { "error": "grant_required" } },
+
+    { "op": "grant", "cell": "grip", "device": "mock-arm-01", "channel": "gripper.cmd" },
+    { "op": "program", "expect_completed": true, "steps": [
+      { "device": "mock-arm-01", "channel": "joint1.target", "value": 30.0 },
+      { "device": "mock-arm-01", "channel": "gripper.cmd",  "value": 1.0 }
+    ] },
+    { "op": "tick", "dt": 3.0 },
+    { "op": "view", "cell": "angle", "expect": { "near": [29.798, 0.01] } },
+
+    { "op": "program", "expect_completed": false, "steps": [
+      { "device": "mock-arm-01", "channel": "joint1.target", "value": -15.0 },
+      { "device": "mock-arm-01", "channel": "gripper.cmd",  "value": 1.5 }
+    ] },
+    { "op": "view", "cell": "angle", "expect": { "near": [29.798, 0.01] } },
+    { "op": "effect", "cell": "joint", "value": 10.0, "expect": { "error": "aborted" } },
+    { "op": "tick", "dt": 3.0 },
+    { "op": "view", "cell": "angle", "expect": { "near": [0.2, 0.01] } },
+
+    { "op": "forget", "cell": "grip" }
+  ]
 }

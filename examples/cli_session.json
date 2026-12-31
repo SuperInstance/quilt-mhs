@@ -1,21 +1,22 @@
 {
-  "$type": "CliSession",
-  "description": "F9 names the CLI as one of three announced MHS control mechanisms. The CliMhs transport (Phase 215) implements the same flow over a subprocess driver; this trace is replayable end-to-end.",
-  "shell": "bash",
-  "commands": [
-    "mhs discover",
-    "mhs manifest --device mock-thermal-01",
-    "mhs read --device mock-thermal-01 --channel bath.temperature",
-    "mhs write --device mock-thermal-01 --channel bath.setpoint --value 65.0",
-    "mhs run-program --device mock-thermal-01 --file incubator_loop.json",
-    "mhs abort --device mock-thermal-01 --reason 'overtemp detected'",
-    "mhs clear-abort --device mock-thermal-01"
-  ],
-  "expected_outputs": {
-    "discover": "mock-arm-01\nmock-thermal-01\nmock-incubator-01\nmock-microscope-01\nmock-plate-handler-01\nmock-laser-01",
-    "manifest": "DeviceManifest with 1 readable, 2 writable channels, SafetyEnvelope with channel_limits + max_write_rate_hz",
-    "read":     "Sample { device: 'mock-thermal-01', channel: 'bath.temperature', value: Float(22.0), t: 0.0 }",
-    "write":    "Sample { ... value: Float(65.0), t: 0.0 } (or MhsError::SafetyViolation if out of range)",
-    "abort":    "AbortReceipt { device: 'mock-thermal-01', reason: 'overtemp detected', latched: true }"
-  }
+  "$type": "Scenario",
+  "name": "CLI session: manifest, read, write, tick, view, abort",
+  "description": "The announcement's own examples — 'get temperature' and 'set temperature' — as one operator session on the thermal bath, in the order a CLI session goes: discover, manifest, read, write, tick, view, abort. A scenario has no step of its own for discover or manifest: bind_device is both. It asks the transport for the device's manifest, refuses an invalid one, fails with unknown on a device the transport has not discovered or a channel the device does not have, and reads the channel once. The bath is the simplest device in the lab (no destructive channel, no write-rate limit), so the session shows the primitives without an interlock in the way. The bath relaxes toward its setpoint with a 20 s time constant: 60 s after the setpoint is raised to 65 degC from 22 degC it reads 62.859 degC (22 + 43 * (1 - e^-3)). The operator then trips the abort; it parks every ranged writable at the safe end of its range — the setpoint and the pump duty both go to 0 — and latches the bath, which the next write proves by expecting aborted. Clearing the latch is an operator action with no scenario step.",
+  "transport": "mock",
+  "steps": [
+    { "op": "bind_device", "cell": "temp", "device": "mock-thermal-01", "channel": "bath.temperature" },
+    { "op": "bind_device", "cell": "set",  "device": "mock-thermal-01", "channel": "bath.setpoint" },
+    { "op": "bind_device", "cell": "pump", "device": "mock-thermal-01", "channel": "pump.duty" },
+
+    { "op": "view", "cell": "temp", "expect": { "near": [22.0, 0.001] } },
+    { "op": "effect", "cell": "set",  "value": 65.0 },
+    { "op": "effect", "cell": "pump", "value": 80.0 },
+    { "op": "tick", "dt": 60.0 },
+    { "op": "view", "cell": "temp", "expect": { "near": [62.859, 0.01] } },
+
+    { "op": "abort", "device": "mock-thermal-01", "reason": "operator tripped estop" },
+    { "op": "view", "cell": "set",  "expect": { "near": [0.0, 0.001] } },
+    { "op": "view", "cell": "pump", "expect": { "near": [0.0, 0.001] } },
+    { "op": "effect", "cell": "set", "value": 65.0, "expect": { "error": "aborted" } }
+  ]
 }

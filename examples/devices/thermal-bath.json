@@ -1,0 +1,50 @@
+{
+  "manifest": {
+    "device_id": "mock-thermal-01",
+    "model": "MockBath T1",
+    "firmware": "0.1.0-mock",
+    "tags": [
+      "Water bath, 2 L. Boils dry above 100 degC setpoint — never command above 95 for unattended runs."
+    ],
+    "readable": [
+      {
+        "name": "bath.temperature",
+        "unit": "degC",
+        "writable": false,
+        "range": [0.0, 100.0]
+      }
+    ],
+    "writable": [
+      {
+        "name": "bath.setpoint",
+        "unit": "degC",
+        "writable": true,
+        "range": [0.0, 100.0]
+      },
+      {
+        "name": "pump.duty",
+        "unit": "%",
+        "writable": true,
+        "range": [0.0, 100.0]
+      }
+    ],
+    "safety": {
+      "channel_limits": {
+        "bath.setpoint": [0.0, 100.0],
+        "pump.duty": [0.0, 100.0]
+      },
+      "max_write_rate_hz": {},
+      "destructive_requires_grant": true,
+      "abort_supported": true
+    },
+    "transport": "mock"
+  },
+  "state": {
+    "bath.temperature": 22.0,
+    "bath.setpoint": 22.0,
+    "pump.duty": 0.0
+  },
+  "lag": [
+    { "actual": "bath.temperature", "source": "bath.setpoint", "tau_s": 20.0 }
+  ]
+}

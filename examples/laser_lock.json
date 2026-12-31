@@ -1,15 +1,36 @@
 {
-  "$type": "Program",
-  "device": "mock-laser-01",
-  "description": "QuEra-style laser-lock recovery (F12, 99.3% autonomous relock). The controller's job is to DETECT and SHED load during recovery, not to relock the laser itself — the press's only quantitative case.",
-  "all_or_abort": true,
-  "preconditions": ["lock.state reads 'unlocked' or 'locking' (0 or 1)"],
-  "postconditions": ["piezo.target back at center 75V", "current.ma_target at safe 0 mA"],
+  "$type": "Scenario",
+  "name": "laser lock recovery: detect and shed",
+  "description": "The press's only quantitative case (F12): a controller for a Rydberg reference laser recovers the lock 99.3% of the time without a human. Its job is to detect that the lock broke and shed load during recovery, never to relock the laser itself. The mock has no lock physics of its own — lock.state and lock.error_hz move only when the world moves them — so the scenario plays the world's part with disturb: a mechanical bump unlocks the laser (lock.state 0, lock.error_hz 300 Hz, outside the +/-200 Hz window a cold lock holds) and knocks the piezo to 82 V. The controller reads the lock, sees the error, sheds the current target to 0 mA (one cannot lock into a hot gain medium), recentres the piezo target at 75 V and gives the piezo 0.2 s (ten time constants of 20 ms) to follow, then ramps the current back to 250 mA in three steps as a code file the device runs itself. Only then does the world relock (lock.state 2, error 0). The laser declares no destructive channel, so nothing here needs a grant.",
+  "transport": "mock",
   "steps": [
-    { "device": "mock-laser-01", "channel": "current.ma_target", "value": { "Float": 0.0   }, "note": "shed load first; cannot lock into a hot gain medium" },
-    { "device": "mock-laser-01", "channel": "piezo.target",     "value": { "Float": 75.0  }, "note": "recenter piezo at lock frequency" },
-    { "device": "mock-laser-01", "channel": "current.ma_target", "value": { "Float": 250.0 }, "note": "slowly restore gain; relock happens at physics layer" }
-  ],
-  "expected_receipt": { "accepted_steps": 3, "completed": true, "abort_reason": null },
-  "side_effects": ["press cites 99.3% autonomous relock at QuEra; this code file is reusable"]
+    { "op": "bind_device", "cell": "lock",    "device": "mock-laser-01", "channel": "lock.state" },
+    { "op": "bind_device", "cell": "error",   "device": "mock-laser-01", "channel": "lock.error_hz" },
+    { "op": "bind_device", "cell": "piezo_v", "device": "mock-laser-01", "channel": "piezo.voltage" },
+    { "op": "bind_device", "cell": "piezo",   "device": "mock-laser-01", "channel": "piezo.target" },
+    { "op": "bind_device", "cell": "current", "device": "mock-laser-01", "channel": "current.ma_target" },
+
+    { "op": "disturb", "device": "mock-laser-01", "channel": "lock.state", "value": 0.0 },
+    { "op": "disturb", "device": "mock-laser-01", "channel": "lock.error_hz", "value": 300.0 },
+    { "op": "disturb", "device": "mock-laser-01", "channel": "piezo.voltage", "value": 82.0 },
+
+    { "op": "view", "cell": "lock",  "expect": { "near": [0.0, 0.5] } },
+    { "op": "view", "cell": "error", "expect": { "gte": 200.0 } },
+
+    { "op": "effect", "cell": "current", "value": 0.0,  "expect": { "near": [0.0, 0.001] } },
+    { "op": "effect", "cell": "piezo",   "value": 75.0, "expect": { "near": [75.0, 0.001] } },
+    { "op": "tick", "dt": 0.2 },
+    { "op": "view", "cell": "piezo_v", "expect": { "near": [75.0, 0.001] } },
+
+    { "op": "program", "expect_completed": true, "steps": [
+      { "device": "mock-laser-01", "channel": "current.ma_target", "value": 100.0 },
+      { "device": "mock-laser-01", "channel": "current.ma_target", "value": 175.0 },
+      { "device": "mock-laser-01", "channel": "current.ma_target", "value": 250.0 }
+    ] },
+    { "op": "view", "cell": "current", "expect": { "near": [250.0, 0.001] } },
+
+    { "op": "disturb", "device": "mock-laser-01", "channel": "lock.state", "value": 2.0 },
+    { "op": "disturb", "device": "mock-laser-01", "channel": "lock.error_hz", "value": 0.0 },
+    { "op": "view", "cell": "lock", "expect": { "near": [2.0, 0.5] } }
+  ]
 }

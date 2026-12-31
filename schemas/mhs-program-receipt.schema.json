@@ -9,17 +9,20 @@
   ],
   "properties": {
     "abort_reason": {
+      "description": "Why the program stopped, when `completed` is false; `None` on success. The text is the rejected write's error message.",
       "type": [
         "string",
         "null"
       ]
     },
     "accepted_steps": {
+      "description": "How many steps the device accepted before it stopped. Zero for a program that failed on its first step; equal to the step count when `completed` is true.",
       "type": "integer",
       "format": "uint",
       "minimum": 0.0
     },
     "completed": {
+      "description": "True when every step was accepted. False means the device aborted at step `accepted_steps` (and, on transports that latch, is now refusing writes until an operator clears it).",
       "type": "boolean"
     }
   }

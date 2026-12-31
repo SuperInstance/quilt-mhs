@@ -22,11 +22,24 @@
 //! pass. Assumptions made from press coverage are catalogued in
 //! `MHS-SPEC-WATCH.md` (repo root).
 
+// Safety software has no business hand-rolling memory. Everything in this
+// crate is safe Rust, and this line keeps it that way.
+#![forbid(unsafe_code)]
+// Every public item is documented; this crate is a safety boundary and a
+// reader must be able to tell what each item promises without reading the
+// source. `warn` until every module in the crate is documented, then
+// `deny` — a new undocumented public item should fail the build.
+#![deny(missing_docs)]
+
 pub mod controller;
 pub mod device;
+pub mod mcp;
 pub mod mhs;
 
 pub use controller::QuiltMhsAdapter;
 pub use device::{QuiltDeviceProfile, SheetCellKind, SheetRuntime};
 pub use mhs::client::MhsClient;
 pub use mhs::mock::MockMHS;
+pub use mhs::scenario::Scenario;
+#[cfg(feature = "audit")]
+pub mod audit;
