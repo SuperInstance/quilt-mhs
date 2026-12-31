@@ -137,4 +137,21 @@ pub trait MhsClient {
             "poll unsupported on this transport".into(),
         ))
     }
+
+    /// Operator-side fault injection (A-15): set a channel's value without
+    /// asking the envelope, because physics does not ask permission — a
+    /// lock breaks, a door blows open. Simulators implement it; a
+    /// transport facing real hardware MUST NOT. No agent-facing surface
+    /// (MCP tools, agent CLI commands) ever exposes it: agents never get
+    /// to pretend to be physics. Default: unsupported.
+    fn disturb(
+        &mut self,
+        _device: &DeviceId,
+        _channel: &str,
+        _value: MhsValue,
+    ) -> MhsResult<Sample> {
+        Err(MhsError::Transport(
+            "fault injection is not supported on this transport".into(),
+        ))
+    }
 }

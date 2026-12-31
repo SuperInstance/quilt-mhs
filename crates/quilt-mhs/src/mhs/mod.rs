@@ -5,5 +5,9 @@
 
 pub mod client;
 pub mod conformance;
+pub mod file;
 pub mod mock;
+pub mod scenario;
+pub mod sim;
 pub mod types;
+pub mod wire;

@@ -700,6 +700,10 @@ impl MhsClient for MockMHS {
     fn poll(&mut self, dt: f64) -> MhsResult<f64> {
         self.tick(dt)
     }
+
+    fn disturb(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
+        MockMHS::disturb(self, device, channel, value)
+    }
 }
 
 /// Initial state for the mock arm: joint at rest (`joint1.angle` and
