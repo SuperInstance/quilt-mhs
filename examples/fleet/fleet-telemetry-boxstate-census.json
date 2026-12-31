@@ -1,0 +1,970 @@
+{
+  "$type": "SampleBatch",
+  "title": "60/60 grid-PoC census as an mhs-telemetry-sample producer stream",
+  "source": "~/fleet-handoff/data/grid-poc-2026-12-30/samples/ (60 box-state/v1 snapshots, 30 s cadence, zero failures, witness head 2246086bb2...)",
+  "device": "thor-01",
+  "clock_note": "t is relative device-local seconds from the first snapshot; original unix_ts range 1798684059.642 .. 1798685831.888, strictly increasing, dt 30.03-30.05 s. MHS has no wall-clock or absolute-time field on Sample -- the wall stamps live in the fleet-cell envelope ts/chain.",
+  "batch_shape": "120 Samples = 60 snapshots x 2 channels (load + VDD_GPU rail)",
+  "samples": [
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.26
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13376960.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.72
+      },
+      "t": 30.032
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 30.032
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.9
+      },
+      "t": 60.069
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13376960.0
+      },
+      "t": 60.069
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.41
+      },
+      "t": 90.103
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13770400.0
+      },
+      "t": 90.103
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.63
+      },
+      "t": 120.137
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 120.137
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 10.74
+      },
+      "t": 150.173
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13376960.0
+      },
+      "t": 150.173
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 9.18
+      },
+      "t": 180.207
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 180.207
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.75
+      },
+      "t": 210.242
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 210.242
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.4
+      },
+      "t": 240.278
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 240.278
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.69
+      },
+      "t": 270.318
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13770400.0
+      },
+      "t": 270.318
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.69
+      },
+      "t": 300.367
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 300.367
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.88
+      },
+      "t": 330.404
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 330.404
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.94
+      },
+      "t": 360.443
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 360.443
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.71
+      },
+      "t": 390.48
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 390.48
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.63
+      },
+      "t": 420.516
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13776000.0
+      },
+      "t": 420.516
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.63
+      },
+      "t": 450.551
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 450.551
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.27
+      },
+      "t": 480.588
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 20065440.0
+      },
+      "t": 480.588
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.28
+      },
+      "t": 510.625
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13776000.0
+      },
+      "t": 510.625
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.66
+      },
+      "t": 540.661
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 540.661
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.45
+      },
+      "t": 570.696
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 570.696
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.15
+      },
+      "t": 600.733
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 600.733
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.22
+      },
+      "t": 630.771
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 630.771
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.73
+      },
+      "t": 660.805
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 660.805
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.94
+      },
+      "t": 690.843
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 690.843
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.66
+      },
+      "t": 720.879
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 720.879
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.91
+      },
+      "t": 750.916
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 750.916
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.23
+      },
+      "t": 780.953
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 780.953
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.84
+      },
+      "t": 810.991
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 810.991
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.33
+      },
+      "t": 841.028
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12590080.0
+      },
+      "t": 841.028
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.78
+      },
+      "t": 871.066
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 871.066
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.07
+      },
+      "t": 901.113
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13770400.0
+      },
+      "t": 901.113
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.21
+      },
+      "t": 931.163
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 931.163
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.22
+      },
+      "t": 961.202
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 961.202
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.9
+      },
+      "t": 991.241
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 991.241
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.59
+      },
+      "t": 1021.281
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 14169600.0
+      },
+      "t": 1021.281
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.78
+      },
+      "t": 1051.319
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 12988800.0
+      },
+      "t": 1051.319
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.0
+      },
+      "t": 1081.355
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 1081.355
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.65
+      },
+      "t": 1111.392
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 1111.392
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.58
+      },
+      "t": 1141.431
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13382400.0
+      },
+      "t": 1141.431
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.44
+      },
+      "t": 1171.469
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 14169600.0
+      },
+      "t": 1171.469
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.48
+      },
+      "t": 1201.507
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1201.507
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.8
+      },
+      "t": 1231.546
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23212960.0
+      },
+      "t": 1231.546
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.85
+      },
+      "t": 1261.586
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 24786720.0
+      },
+      "t": 1261.586
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.69
+      },
+      "t": 1291.627
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1291.627
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.81
+      },
+      "t": 1321.667
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23212960.0
+      },
+      "t": 1321.667
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.62
+      },
+      "t": 1351.708
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 26753920.0
+      },
+      "t": 1351.708
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.19
+      },
+      "t": 1381.747
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1381.747
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.91
+      },
+      "t": 1411.787
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1411.787
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.08
+      },
+      "t": 1441.823
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 24393280.0
+      },
+      "t": 1441.823
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.66
+      },
+      "t": 1471.862
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 24393280.0
+      },
+      "t": 1471.862
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.48
+      },
+      "t": 1501.901
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1501.901
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 6.93
+      },
+      "t": 1531.941
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1531.941
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.51
+      },
+      "t": 1561.98
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 25967040.0
+      },
+      "t": 1561.98
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.05
+      },
+      "t": 1592.019
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1592.019
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.32
+      },
+      "t": 1622.055
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1622.055
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.57
+      },
+      "t": 1652.092
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1652.092
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.56
+      },
+      "t": 1682.131
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1682.131
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.48
+      },
+      "t": 1712.171
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 23606400.0
+      },
+      "t": 1712.171
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.14
+      },
+      "t": 1742.208
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 24393280.0
+      },
+      "t": 1742.208
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 8.1
+      },
+      "t": 1772.246
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 24393280.0
+      },
+      "t": 1772.246
+    }
+  ]
+}

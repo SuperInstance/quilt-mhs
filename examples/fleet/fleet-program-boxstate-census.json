@@ -1,0 +1,51 @@
+{
+  "$type": "Program",
+  "device": "thor-01",
+  "description": "The 2026-12-30 grid PoC run expressed as an MHS code file (F10): the board ran this sequence itself without agent reasoning per step. 60 box-state snapshots were collected at 30 s cadence into a hash-chained witness tape; every step returned rc=0 (collector.log), 60/60 samples, tape head 2246086bb2..., verified by three independent verifiers (POC-REPORT.md).",
+  "all_or_abort": true,
+  "preconditions": [
+    "run.state reads 0 (collector idle)",
+    "fleet-cell binary reachable, tape writable"
+  ],
+  "postconditions": [
+    "grid-tape.jsonl gained 60 box.thor.state records (seq contiguous, chain verifies)",
+    "60 files box-0NN.json valid against box-state/v1",
+    "collector exited rc=0 (collector.done marker present)",
+    "load_1min stayed inside (0, 128) and VDD_GPU inside (0, 60000000) uW across the census \u2014 no envelope breach"
+  ],
+  "steps": [
+    {
+      "device": "thor-01",
+      "channel": "run.state",
+      "value": {
+        "Int": 1
+      },
+      "note": "start the 30 s sampling loop (range 0..1; 0.0333 Hz write-rate limit matches the cadence)"
+    },
+    {
+      "device": "thor-01",
+      "channel": "program.submit",
+      "value": {
+        "Str": "box-state json -> fleet-cell ingest --cell box.thor.state --tape grid-tape.jsonl (x60)"
+      },
+      "note": "the measurement loop ITSELF is the destructive step: it appends irrevocably to the witness tape \u2014 grant-gated per A-7"
+    },
+    {
+      "device": "thor-01",
+      "channel": "run.state",
+      "value": {
+        "Int": 0
+      },
+      "note": "stop after 60/60; the run completed unattended 17:27:39 -> 17:57:41 AKST"
+    }
+  ],
+  "expected_receipt": {
+    "accepted_steps": 3,
+    "completed": true,
+    "abort_reason": null
+  },
+  "side_effects": [
+    "63-record grid-tape.jsonl (60 box.state + gguf census + 2 one-shot cells), head 2246086bb2...",
+    "60 sample JSONs + 60 .err (empty) under samples/"
+  ]
+}
