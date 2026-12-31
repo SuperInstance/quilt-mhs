@@ -282,6 +282,101 @@ fn r5_park_as_value_is_a_value_the_channel_accepts() {
     }
 }
 
+/// R7 / F5: FORGET fails CLOSED. When the transport dies between the grant
+/// release and the abort, the machine is NOT left running with the
+/// controller still reporting a grant it no longer has: the device is
+/// recorded as unknown-state, the grant record goes with the release that
+/// really happened, and every path that could drive the device refuses it
+/// until the fault is reconciled.
+#[test]
+fn r7_forget_fails_closed_when_the_transport_dies_mid_teardown() {
+    use quilt_mhs::controller::QuiltMhsAdapter;
+
+    struct DyingAbort {
+        lab: MockMHS,
+        abort_dies: bool,
+    }
+    impl MhsClient for DyingAbort {
+        fn discover(&mut self) -> MhsResult<Vec<DeviceId>> {
+            self.lab.discover()
+        }
+        fn manifest(&mut self, d: &DeviceId) -> MhsResult<DeviceManifest> {
+            self.lab.manifest(d)
+        }
+        fn read(&mut self, d: &DeviceId, c: &str) -> MhsResult<Sample> {
+            self.lab.read(d, c)
+        }
+        fn write(&mut self, d: &DeviceId, c: &str, v: MhsValue) -> MhsResult<Sample> {
+            self.lab.write(d, c, v)
+        }
+        fn run_program(&mut self, s: Vec<Command>) -> MhsResult<ProgramReceipt> {
+            self.lab.run_program(s)
+        }
+        fn abort(&mut self, d: &DeviceId, r: &str) -> MhsResult<AbortReceipt> {
+            if self.abort_dies {
+                return Err(MhsError::Transport("the wire child died mid-abort".into()));
+            }
+            self.lab.abort(d, r)
+        }
+        fn hold_grant(&mut self, d: &DeviceId, c: &str) -> MhsResult<()> {
+            self.lab.hold_grant(d, c)
+        }
+        fn release_grant(&mut self, d: &DeviceId, c: &str) -> MhsResult<()> {
+            self.lab.release_grant(d, c)
+        }
+    }
+
+    let mut a = QuiltMhsAdapter::new(DyingAbort {
+        lab: MockMHS::new(),
+        abort_dies: true,
+    });
+    let dev = s("mock-arm-01");
+    a.bind_to_device("grip", &dev, "gripper.cmd", &[]).unwrap();
+    a.grant("grip", &dev, "gripper.cmd").unwrap();
+
+    // FORGET reports the failure and never a completed stop.
+    let e = a.forget("grip").unwrap_err();
+    assert!(e.to_string().contains("died mid-abort"), "{e}");
+
+    // Fail-open, part 1: the device is recorded as unknown-state.
+    assert!(
+        a.faults().contains_key(&dev),
+        "F5: nothing records that the stop failed: {:?}",
+        a.faults()
+    );
+    // Fail-open, part 2: the controller no longer claims the grant the
+    // transport already took back.
+    assert!(
+        !a.interlocks()
+            .contains_key(&(dev.clone(), "gripper.cmd".to_string())),
+        "F5: interlocks() still reports a released grant: {:?}",
+        a.interlocks()
+    );
+    // Fail-open, part 3: nothing can drive the machine again. Reads still
+    // work — an operator has to see the machine to judge it.
+    a.bind_to_device("other", &dev, "joint1.target", &[])
+        .expect("a suspect device can still be read");
+    let e = a.effect("other", MhsValue::Float(45.0)).unwrap_err();
+    assert!(
+        matches!(e, MhsError::Aborted(_)),
+        "F5: a write to the un-parked device was accepted: {e:?}"
+    );
+    let e = a.grant("other", &dev, "joint1.target").unwrap_err();
+    assert!(matches!(e, MhsError::Aborted(_)), "{e:?}");
+    a.view("other").expect("reads still work");
+
+    // The teardown stays pending, and reconcile clears the fault by
+    // actually stopping the device.
+    a.client_mut().abort_dies = false;
+    let receipt = a.reconcile(&dev).expect("the retry stops the device");
+    assert!(receipt.latched, "the retry latched the device");
+    assert!(a.faults().is_empty(), "the fault cleared with the stop");
+    // And the write is now refused for the ordinary reason: the device is
+    // genuinely latched, which is where a machine in doubt belongs.
+    let e = a.effect("other", MhsValue::Float(45.0)).unwrap_err();
+    assert!(matches!(e, MhsError::Aborted(_)), "{e:?}");
+}
+
 /// R6 / F12 (the refutation): the lab clock is not bricked by absurd
 /// polls — sub-ulp `dt` is absorbed and a large poll still advances it.
 #[test]

@@ -152,6 +152,23 @@ pub enum OpEvent {
         /// The cell that was removed.
         name: String,
     },
+    /// A FORGET teardown reached the transport and did not come back
+    /// whole: the device is now in an unknown state and the adapter
+    /// refuses to drive it ([`QuiltMhsAdapter::faults`]).
+    Fault {
+        /// The device whose state is no longer knowable from here.
+        device: DeviceId,
+        /// What the transport said, verbatim.
+        reason: String,
+    },
+    /// A device whose teardown had faulted was stopped on a retry, and the
+    /// fault is cleared.
+    Reconciled {
+        /// The device that was stopped.
+        device: DeviceId,
+        /// Why, as the device reported it.
+        reason: String,
+    },
 }
 
 /// Receipt for a FORGET — everything that teardown removed.
@@ -187,6 +204,17 @@ pub struct QuiltMhsAdapter<C: MhsClient> {
     /// Every opcode event since construction, in order ([`OpEvent`]).
     /// Append-only; the laws are checked against it.
     pub journal: Vec<OpEvent>,
+    /// Devices whose FORGET teardown could not be completed: the transport
+    /// refused the release or the abort, so the adapter no longer knows
+    /// whether they are latched, parked, or still running. Empty for every
+    /// device the adapter has never failed to stop; cleared by
+    /// [`QuiltMhsAdapter::reconcile`].
+    faults: BTreeMap<DeviceId, String>,
+    /// Teardowns a failed FORGET left pending: `(cell, device, channel)`.
+    /// A retried FORGET of the same cell runs them again, which is why the
+    /// adapter can drop the grant records it no longer stands behind
+    /// without stranding the device unstopped.
+    pending: Vec<(String, DeviceId, String)>,
 }
 
 impl<C: MhsClient> std::fmt::Debug for QuiltMhsAdapter<C> {
@@ -216,6 +244,8 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
             grants: BTreeMap::new(),
             clock: 0.0,
             journal: Vec::new(),
+            faults: BTreeMap::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -432,6 +462,7 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         match &cell.binding {
             Some(b) if b.effect_capable => {
                 let (device, channel) = (b.device.clone(), b.channel.clone());
+                self.ensure_drivable(&device)?;
                 let s = self.client.write(&device, &channel, value.clone())?;
                 samples.push(s);
                 // Not on the undo log: the device now holds this value, so
@@ -555,6 +586,7 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
                 "'{held_by}' is not a cell; a grant must be held by a live cell so FORGET can release it"
             )));
         }
+        self.ensure_drivable(device)?;
         self.client.hold_grant(device, channel)?;
         self.grants
             .entry((device.clone(), channel.to_string()))
@@ -570,8 +602,112 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
 
     /// Which cells hold grants on which channels (interlock state is
     /// inspectable — and forgettable — as first-class state).
+    ///
+    /// A device with a teardown fault ([`QuiltMhsAdapter::faults`]) never
+    /// appears here for the grant the transport took back: the adapter does
+    /// not stand behind an interlock it cannot confirm.
     pub fn interlocks(&self) -> &BTreeMap<(DeviceId, String), BTreeSet<String>> {
         &self.grants
+    }
+
+    /// Devices this adapter tried to stop and could not, with what the
+    /// transport said about each.
+    ///
+    /// When a FORGET's release or abort fails, the device's latch and park
+    /// state is unknowable from here: the grant may be gone while the
+    /// mechanism is still live. The adapter treats that as latched-unknown
+    /// and refuses to drive the device — EFFECT and grant both come back
+    /// [`MhsError::Aborted`] — until the fault is reconciled. Reads and
+    /// [`manifest`](QuiltMhsAdapter::manifest) still work: an operator has
+    /// to see the machine to decide what it is.
+    pub fn faults(&self) -> &BTreeMap<DeviceId, String> {
+        &self.faults
+    }
+
+    /// Confirm the machine stopped: re-issue the abort a failed FORGET
+    /// could not complete, and clear the fault when the transport answers.
+    ///
+    /// This is the operator's path, not an agent's convenience: the fault
+    /// exists because a stop was not confirmed, and the only way to clear
+    /// it honestly is to stop the device again. A retry that fails keeps
+    /// the fault (with the transport's newest reason) and says so. On
+    /// success the abort dropped every grant at the transport (A-13) and the
+    /// adapter's records of them go with it, exactly as in FORGET.
+    pub fn reconcile(&mut self, device: &DeviceId) -> MhsResult<AbortReceipt> {
+        if !self.faults.contains_key(device) {
+            return Err(MhsError::Unknown(format!(
+                "{device} has no teardown fault to reconcile"
+            )));
+        }
+        let receipt = match self
+            .client
+            .abort(device, "operator reconciliation of a failed teardown")
+        {
+            Ok(receipt) => receipt,
+            Err(e) => {
+                self.faults.insert(device.clone(), e.to_string());
+                self.journal.push(OpEvent::Fault {
+                    device: device.clone(),
+                    reason: e.to_string(),
+                });
+                return Err(e);
+            }
+        };
+        let dropped: Vec<(DeviceId, String)> = self
+            .grants
+            .keys()
+            .filter(|(d, _)| d == device)
+            .cloned()
+            .collect();
+        for key in dropped {
+            if let Some(holders) = self.grants.remove(&key) {
+                for h in holders {
+                    self.journal.push(OpEvent::ReleaseGrant {
+                        device: key.0.clone(),
+                        channel: key.1.clone(),
+                        held_by: h,
+                    });
+                }
+            }
+        }
+        self.faults.remove(device);
+        self.pending.retain(|p| &p.1 != device);
+        self.journal.push(OpEvent::Reconciled {
+            device: device.clone(),
+            reason: receipt.reason.clone(),
+        });
+        Ok(receipt)
+    }
+
+    /// Refuse to drive a device this adapter failed to stop. Fail closed:
+    /// an unknown latch state is treated as latched, which is the direction
+    /// that cannot start something moving.
+    fn ensure_drivable(&self, device: &DeviceId) -> MhsResult<()> {
+        match self.faults.get(device) {
+            Some(why) => Err(MhsError::Aborted(format!(
+                "{device} was not stopped: its FORGET teardown failed at the transport ({why}); \
+                 its latch state is unknown and this adapter refuses it until it is reconciled"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Record that a teardown did not complete: the device is suspect, the
+    /// pending list remembers what was owed, and the journal says so.
+    fn fault(&mut self, device: &DeviceId, channel: &str, cell: &str, reason: &str) {
+        self.faults.insert(device.clone(), reason.to_string());
+        if !self
+            .pending
+            .iter()
+            .any(|p| p.0 == cell && &p.1 == device && p.2 == channel)
+        {
+            self.pending
+                .push((cell.to_string(), device.clone(), channel.to_string()));
+        }
+        self.journal.push(OpEvent::Fault {
+            device: device.clone(),
+            reason: reason.to_string(),
+        });
     }
 
     // ---- FORGET ----------------------------------------------------------
@@ -585,9 +721,15 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     /// Interlocks are first-class forgettable state; forgetting them
     /// tears the machine down safely (FORGET_completeness — see tests).
     ///
-    /// If the transport refuses the release or the abort, the cell and
-    /// its grant records are left exactly as they were, so the call can
-    /// be retried.
+    /// FORGET fails CLOSED. If the transport refuses the release or the
+    /// abort, the device's state is no longer knowable from here — it may
+    /// be unlatched and still running — so the adapter records a fault
+    /// ([`QuiltMhsAdapter::faults`]), stops standing behind the grants it
+    /// could not confirm, and refuses to drive that device again until an
+    /// operator [`reconcile`](QuiltMhsAdapter::reconcile)s it. The cell is
+    /// left in place and the teardown stays pending, so a retried FORGET
+    /// finishes the job rather than reporting a stop that never happened.
+    /// Nothing here ever reports success for a machine it failed to stop.
     pub fn forget(&mut self, name: &str) -> MhsResult<ForgetReceipt> {
         let Some(cell) = self.cells.get(name) else {
             return Err(MhsError::Unknown(name.to_string()));
@@ -612,12 +754,22 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         //    bookkeeping changes, so a transport error leaves the grant
         //    intact and a retried FORGET tears it down instead of
         //    finding nothing left to tear down.
-        let held: Vec<(DeviceId, String)> = self
+        // What this cell still owes a teardown for: the grants it holds,
+        // plus the ones a failed FORGET left pending (whose records were
+        // dropped with the fault, so they would otherwise vanish).
+        let mut owed: BTreeSet<(DeviceId, String)> = self
             .grants
             .iter()
             .filter(|(_, holders)| holders.contains(name))
             .map(|((d, c), _)| (d.clone(), c.clone()))
             .collect();
+        owed.extend(
+            self.pending
+                .iter()
+                .filter(|p| p.0 == name)
+                .map(|p| (p.1.clone(), p.2.clone())),
+        );
+        let held: Vec<(DeviceId, String)> = owed.into_iter().collect();
         for (device, channel) in &held {
             let remaining = self
                 .grants
@@ -641,8 +793,46 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
             // abort: an abort that left the device's grant set intact
             // would let a destructive write through, with no new grant,
             // the moment an operator cleared the latch.
-            self.client.release_grant(device, channel)?;
-            let receipt_ab = self.client.abort(device, "last interlock forgotten")?;
+            if let Err(e) = self.client.release_grant(device, channel) {
+                // Nothing changed at the transport and nothing has
+                // changed here either, except that this device is now
+                // suspect: the release was supposed to happen.
+                self.fault(device, channel, name, &e.to_string());
+                return Err(e);
+            }
+            // The release landed, so this cell's hold is over — whatever
+            // the abort does next, the adapter will not claim a grant the
+            // transport has taken back.
+            let key = (device.clone(), channel.clone());
+            if let Some(holders) = self.grants.get_mut(&key) {
+                holders.remove(name);
+                // A grant held by nobody is not a grant: leave no empty set
+                // behind pretending to be interlock state.
+                if holders.is_empty() {
+                    self.grants.remove(&key);
+                }
+                // The transport took this one back, so it counts as
+                // released and the journal says so — whatever the abort
+                // that follows manages to do.
+                receipt.grants_released += 1;
+                self.journal.push(OpEvent::ReleaseGrant {
+                    device: device.clone(),
+                    channel: channel.clone(),
+                    held_by: name.to_string(),
+                });
+            }
+            let receipt_ab = match self.client.abort(device, "last interlock forgotten") {
+                Ok(receipt) => receipt,
+                Err(e) => {
+                    // Fail closed. The grant is gone at the transport and
+                    // the device was NOT latched or parked; the honest
+                    // state is "unknown", and unknown is refused.
+                    self.fault(device, channel, name, &e.to_string());
+                    return Err(e);
+                }
+            };
+            self.faults.remove(device);
+            self.pending.retain(|p| &p.1 != device);
             // The abort dropped EVERY grant on this device at the
             // transport (A-13). Drop them here too, or `interlocks()`
             // would report grants the transport no longer honours.
@@ -722,6 +912,11 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
 
     /// Run a chained program ("code file") through the port directly.
     pub fn run_program(&mut self, steps: Vec<Command>) -> MhsResult<ProgramReceipt> {
+        // A program is a batch of commands: a device the adapter failed to
+        // stop is refused here too, not just on a single EFFECT.
+        for step in &steps {
+            self.ensure_drivable(&step.device)?;
+        }
         self.client.run_program(steps)
     }
 }
