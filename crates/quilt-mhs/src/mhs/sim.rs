@@ -150,13 +150,6 @@ fn check_value(channel: &Channel, key: &str, value: &MhsValue) -> MhsResult<()> 
     Ok(())
 }
 
-/// The value an abort parks `channel` at: [`Channel::park_as_value`],
-/// the same rule (A-9) spelled in the channel's own kind, which never
-/// hands back a value the channel itself would refuse.
-fn parked(channel: &Channel) -> Option<MhsValue> {
-    channel.park_as_value()
-}
-
 /// One simulated device: its manifest, the channel state it currently
 /// holds, the write-rate bookkeeping, its first-order dynamics and its
 /// latch.
@@ -212,8 +205,8 @@ impl SimDevice {
         }
         let mut state = state;
         for ch in &manifest.writable {
-            if ch.range.is_some() && !state.contains_key(&ch.name) {
-                if let Some(park) = parked(ch) {
+            if !state.contains_key(&ch.name) {
+                if let Some(park) = manifest.park_of(ch) {
                     state.insert(ch.name.clone(), park);
                 }
             }
@@ -474,10 +467,25 @@ impl SimDevice {
     /// [`abort`](MhsClient::abort) does to a device; clearing the latch
     /// afterwards does not un-park them.
     pub fn park(&mut self) {
-        for ch in &self.manifest.writable {
-            if let Some(park) = parked(ch) {
-                self.state.insert(ch.name.clone(), park);
-            }
+        // Every park is computed from the manifest rule, then put through
+        // the same envelope gate a command write passes. An estop that
+        // stored a value a write would be refused for has moved the
+        // mechanism past the envelope, which is the thing A-9 exists to
+        // prevent; the gate is here so that cannot happen by construction
+        // rather than by trust in validate().
+        let parks: Vec<(String, MhsValue)> = self
+            .manifest
+            .writable
+            .iter()
+            .filter_map(|ch| {
+                let park = self.manifest.park_of(ch)?;
+                self.manifest
+                    .envelope_allows(ch, &park)
+                    .then(|| (ch.name.clone(), park))
+            })
+            .collect();
+        for (name, park) in parks {
+            self.state.insert(name, park);
         }
     }
 }

@@ -537,24 +537,21 @@ impl MhsClient for QuiltDeviceProfile {
             .filter(|(_, c)| c.kind == SheetCellKind::Io)
             .map(|(n, _)| n.clone())
             .collect();
+        let manifest = self.build_manifest();
         for n in names {
-            // Park value (A-9) through the one rule, Channel::park_as_value:
-            // the cell's declared park where it has one (a scram parks
-            // engaged; an enable parks off — see SheetRuntime::declare_park),
-            // otherwise zero when the contract contains zero and the
-            // contract floor otherwise. A cell with neither has nothing
-            // safe to go to and is left as it is.
-            if let Some(cell) = self.sheet.cells.get(&n) {
-                let channel = Channel {
-                    name: n.clone(),
-                    unit: None,
-                    writable: true,
-                    range: cell.range,
-                    destructive: cell.destructive,
-                    kind: ChannelKind::of(&cell.value),
-                    park: cell.park.clone(),
-                };
-                if let Some(park) = channel.park_as_value() {
+            // Park value (A-9) through the one manifest rule: the cell's
+            // declared park where it has one (a scram parks engaged, an
+            // enable parks off — see SheetRuntime::declare_park), otherwise
+            // zero when the contract contains zero and the contract floor
+            // otherwise. The value passes the same envelope gate a command
+            // write passes, so an estop cannot leave a cell somewhere a
+            // write would be refused for. A writable cell with no honest
+            // park is refused as a manifest before it is ever served.
+            let Some(ch) = manifest.writable.iter().find(|c| c.name == n) else {
+                continue;
+            };
+            if let Some(park) = manifest.park_of(ch) {
+                if manifest.envelope_allows(ch, &park) {
                     self.sheet.set(&n, park).ok();
                 }
             }

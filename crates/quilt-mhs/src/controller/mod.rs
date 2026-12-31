@@ -739,21 +739,12 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
             ..Default::default()
         };
 
-        // 1. remove outbound links
-        receipt.links_removed += cell.links.len();
-
-        // 2. remove inbound links from other cells
-        for other in self.cells.values_mut() {
-            if other.links.remove(name) {
-                receipt.links_removed += 1;
-            }
-        }
-
-        // 3. release grants held by this cell; abort devices whose last
-        //    holder just left. The transport is told BEFORE the
-        //    bookkeeping changes, so a transport error leaves the grant
-        //    intact and a retried FORGET tears it down instead of
-        //    finding nothing left to tear down.
+        // 1. release grants held by this cell; abort devices whose last
+        //    holder just left. The transport is told BEFORE the cell or its
+        //    links are touched, so a transport error that forces a fault
+        //    leaves the whole cell — links, bindings, grants — exactly as it
+        //    was and the retried FORGET is the same call, not a second one
+        //    reporting a different teardown.
         // What this cell still owes a teardown for: the grants it holds,
         // plus the ones a failed FORGET left pending (whose records were
         // dropped with the fault, so they would otherwise vanish).
@@ -861,7 +852,18 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
             });
         }
 
-        // 4. the cell itself
+        // 2. the cell's links, and the cell itself. Only now — the transport
+        //    has agreed to stop everything this cell held the last key to.
+        //    A FORGET that failed above never reaches this point, so a
+        //    failed teardown cannot leave a live cell quietly disconnected.
+        receipt.links_removed += cell.links.len();
+        for other in self.cells.values_mut() {
+            if other.links.remove(name) {
+                receipt.links_removed += 1;
+            }
+        }
+
+        // 3. the cell itself
         self.cells.remove(name);
         self.journal.push(OpEvent::Forget {
             name: name.to_string(),

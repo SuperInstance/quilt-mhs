@@ -89,7 +89,7 @@
           "type": "string"
         },
         "park": {
-          "description": "The value an abort parks this channel at, for the channels whose kind has no numeric axis to fall back on (`Bool`, `Text`).\n\nThe safe end of a boolean is the vendor's to know and nobody else's: parking an enable at `false` is right for a laser and dead wrong for a scram, which parks ENGAGED. So it is declared, never guessed — see [`Self::park_as_value`] and [`ManifestError::UnparkableWritable`]. It must be a value the channel itself accepts.",
+          "description": "The value an abort parks this channel at. It is required for the kinds with no numeric axis to fall back on (`Bool`, `Text`) and optional elsewhere, where the bound supplies the floor.\n\nThe safe end of a boolean is the vendor's to know and nobody else's: parking an enable at `false` is right for a laser and dead wrong for a scram, which parks ENGAGED. So it is declared, never guessed — see [`Self::park_as_value`] and [`ManifestError::UnparkableWritable`].\n\nA declared park must be a value this channel would accept from a command: its kind, its declared range, and the limit the envelope enforces. A park outside the range (`range: [0, 10]`, `park: 9999.0`) is not a safe end, it is an estop that drives the mechanism past its own bound, and [`validate`](DeviceManifest::validate) refuses the manifest.",
           "anyOf": [
             {
               "$ref": "#/definitions/MhsValue"
