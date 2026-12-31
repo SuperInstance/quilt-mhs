@@ -1,0 +1,69 @@
+{
+  "manifest": {
+    "device_id": "mock-laser-01",
+    "model": "MockLaser L1 (QuEra-class)",
+    "firmware": "0.1.0-mock",
+    "tags": [
+      "689 nm Rydberg reference cavity; Rb-87 D2 line; lock holds ±200 kHz cold.",
+      "Mechanical disturbance >0.3 g breaks lock for ~6 s; agent must shed load during recovery.",
+      "100% current at 25°C ambient → 2 W intracavity — no eyewear in beam path.",
+      "Press cites 99.3% autonomous relock at QuEra (F12). Controller's job: detect & shed, not relock."
+    ],
+    "readable": [
+      {
+        "name": "lock.error_hz",
+        "unit": "Hz",
+        "writable": false,
+        "range": [-500.0, 500.0]
+      },
+      {
+        "name": "lock.state",
+        "unit": "enum",
+        "writable": false,
+        "range": [0.0, 2.0]
+      },
+      {
+        "name": "piezo.voltage",
+        "unit": "V",
+        "writable": false,
+        "range": [0.0, 150.0]
+      }
+    ],
+    "writable": [
+      {
+        "name": "piezo.target",
+        "unit": "V",
+        "writable": true,
+        "range": [0.0, 150.0]
+      },
+      {
+        "name": "current.ma_target",
+        "unit": "mA",
+        "writable": true,
+        "range": [0.0, 500.0]
+      }
+    ],
+    "safety": {
+      "channel_limits": {
+        "piezo.target": [0.0, 150.0],
+        "current.ma_target": [0.0, 500.0]
+      },
+      "max_write_rate_hz": {
+        "piezo.target": 200.0
+      },
+      "destructive_requires_grant": false,
+      "abort_supported": true
+    },
+    "transport": "mock"
+  },
+  "state": {
+    "lock.error_hz": 0.0,
+    "lock.state": 0.0,
+    "piezo.voltage": 75.0,
+    "piezo.target": 75.0,
+    "current.ma_target": 250.0
+  },
+  "lag": [
+    { "actual": "piezo.voltage", "source": "piezo.target", "tau_s": 0.02 }
+  ]
+}

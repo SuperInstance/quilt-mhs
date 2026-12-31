@@ -1,0 +1,506 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Scenario",
+  "description": "One runnable scenario: the file format behind `examples/*.json`.\n\nBuilt from JSON with serde (the `$type` field must be `\"Scenario\"`, every `op` and field name must be spelled exactly, unknown fields are refused) or in Rust with a struct literal. [`run`] executes it; [`run_file`] loads and executes it in one call.",
+  "type": "object",
+  "required": [
+    "$type",
+    "name",
+    "steps"
+  ],
+  "properties": {
+    "$type": {
+      "description": "The `$type` discriminator: always [`ScenarioTag::Scenario`].",
+      "allOf": [
+        {
+          "$ref": "#/definitions/ScenarioTag"
+        }
+      ]
+    },
+    "description": {
+      "description": "What the scenario shows and what its numbers mean. Empty by default; the examples keep it honest and specific.",
+      "default": "",
+      "type": "string"
+    },
+    "name": {
+      "description": "A short title, printed as the first line of the report.",
+      "type": "string"
+    },
+    "steps": {
+      "description": "The steps, run in order. The first failure stops the run.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Step"
+      }
+    },
+    "transport": {
+      "description": "Which transport [`adapter_for`] builds when the file is run. A scenario run through [`run`] uses whatever adapter it is given.",
+      "default": "mock",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Transport"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "ErrorKind": {
+      "description": "The classes of [`MhsError`], named the way a scenario file names them. [`Expect::Error`] names one; the report prints the kind of every refusal.",
+      "oneOf": [
+        {
+          "description": "[`MhsError::Unknown`]: no such device, channel or cell.",
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        },
+        {
+          "description": "[`MhsError::SafetyViolation`]: the device's envelope refused the value. Do not retry the same write.",
+          "type": "string",
+          "enum": [
+            "safety_violation"
+          ]
+        },
+        {
+          "description": "[`MhsError::GrantRequired`]: the channel is destructive and no interlock grant is held.",
+          "type": "string",
+          "enum": [
+            "grant_required"
+          ]
+        },
+        {
+          "description": "[`MhsError::Aborted`]: the device is latched after an abort; an operator must clear it.",
+          "type": "string",
+          "enum": [
+            "aborted"
+          ]
+        },
+        {
+          "description": "[`MhsError::BadValue`]: the value has the wrong shape for the channel, or is not an MHS value at all.",
+          "type": "string",
+          "enum": [
+            "bad_value"
+          ]
+        },
+        {
+          "description": "[`MhsError::NotMonotonic`]: the clock only advances.",
+          "type": "string",
+          "enum": [
+            "not_monotonic"
+          ]
+        },
+        {
+          "description": "[`MhsError::Transport`]: the transport failed or does not support the call — fault injection on real hardware, say.",
+          "type": "string",
+          "enum": [
+            "transport"
+          ]
+        }
+      ]
+    },
+    "Expect": {
+      "type": "object",
+      "maxProperties": 1,
+      "minProperties": 1,
+      "properties": {
+        "eq": true,
+        "error": {
+          "$ref": "#/definitions/ErrorKind"
+        },
+        "gte": {
+          "type": "number"
+        },
+        "lte": {
+          "type": "number"
+        },
+        "near": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProgramStep": {
+      "description": "One write inside a [`Step::Program`]: a [`Command`] with its `value` written as natural JSON (`2.5`, `true`), like every other value in a scenario. [`Command`] itself carries an [`MhsValue`], whose serde form is the tagged wire shape (`{\"Float\": 2.5}`) — right on the wire, wrong in a file people write by hand. The runner converts each step with [`MhsValue::from_json`] when the program runs, so a value that is not an MHS value fails the step with `bad_value`.",
+      "type": "object",
+      "required": [
+        "channel",
+        "device",
+        "value"
+      ],
+      "properties": {
+        "channel": {
+          "description": "The channel to write; must be in the device's `writable` list.",
+          "type": "string"
+        },
+        "device": {
+          "description": "The device to write (its `device_id`).",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value to write, as natural JSON."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ScenarioTag": {
+      "description": "The `$type` discriminator every scenario file carries. Exactly one value is accepted, `\"Scenario\"`; anything else (`\"Program\"`, a missing field) is a load error that names the offending value.",
+      "oneOf": [
+        {
+          "description": "A runnable scenario — the only kind of file this module loads.",
+          "type": "string",
+          "enum": [
+            "Scenario"
+          ]
+        }
+      ]
+    },
+    "Step": {
+      "description": "One step of a [`Scenario`], tagged by `op`. Every variant is a struct variant with named fields and no unknown fields.",
+      "oneOf": [
+        {
+          "description": "BIND a local cell to a value.",
+          "type": "object",
+          "required": [
+            "cell",
+            "op",
+            "value"
+          ],
+          "properties": {
+            "cell": {
+              "description": "The cell to create.",
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "bind"
+              ]
+            },
+            "value": {
+              "description": "The value it takes, as natural JSON."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "BIND a cell to a device channel. Fetches and validates the device's manifest, so an undiscovered device or an unknown channel fails here; a writable channel makes the cell EFFECT-capable, a readable-only one a VIEW cell.",
+          "type": "object",
+          "required": [
+            "cell",
+            "channel",
+            "device",
+            "op"
+          ],
+          "properties": {
+            "cell": {
+              "description": "The cell to create.",
+              "type": "string"
+            },
+            "channel": {
+              "description": "The channel on that device.",
+              "type": "string"
+            },
+            "device": {
+              "description": "The device the channel lives on (its `device_id`).",
+              "type": "string"
+            },
+            "hands": {
+              "description": "Hands (curators) the cell serves — super-relevance bookkeeping, no effect on what the step does. Empty by default.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "bind_device"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "LINK `from → to`. An endpoint that does not exist yet is bound to `Null`.",
+          "type": "object",
+          "required": [
+            "from",
+            "op",
+            "to"
+          ],
+          "properties": {
+            "from": {
+              "description": "The source cell.",
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "link"
+              ]
+            },
+            "to": {
+              "description": "The target cell.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Hold the interlock on a destructive channel, attributed to a cell. The cell must already exist (bind it first): a grant held by a name that is not a cell could never be FORGOTTEN, and the adapter refuses it with `unknown`.",
+          "type": "object",
+          "required": [
+            "cell",
+            "channel",
+            "device",
+            "op"
+          ],
+          "properties": {
+            "cell": {
+              "description": "The cell that holds the grant — it must be a live cell.",
+              "type": "string"
+            },
+            "channel": {
+              "description": "The destructive channel the grant covers.",
+              "type": "string"
+            },
+            "device": {
+              "description": "The device the channel lives on.",
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "grant"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "EFFECT: make a cell take a value, written through to the device when the cell is device-bound and propagated along links. The device enforces its envelope: an out-of-range value is `safety_violation`, a destructive channel without a grant is `grant_required`.",
+          "type": "object",
+          "required": [
+            "cell",
+            "op",
+            "value"
+          ],
+          "properties": {
+            "cell": {
+              "description": "The cell to effect.",
+              "type": "string"
+            },
+            "expect": {
+              "description": "What to check afterwards. When absent the step passes as soon as the effect lands.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/Expect"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "effect"
+              ]
+            },
+            "value": {
+              "description": "The value it takes, as natural JSON."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "VIEW: read a cell — a live device reading for a device-bound cell, the local value otherwise. Pure: never mutates the device.",
+          "type": "object",
+          "required": [
+            "cell",
+            "op"
+          ],
+          "properties": {
+            "cell": {
+              "description": "The cell to read.",
+              "type": "string"
+            },
+            "expect": {
+              "description": "What to check on the reading. When absent the step passes as soon as the read succeeds.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/Expect"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "view"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "TICK: advance the clock by `dt` seconds and run every device's own control loop (the mock's first-order channels relax toward their targets). `dt` must be finite and positive, else `not_monotonic`.",
+          "type": "object",
+          "required": [
+            "dt",
+            "op"
+          ],
+          "properties": {
+            "dt": {
+              "description": "Seconds to advance.",
+              "type": "number",
+              "format": "double"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "tick"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Run a code file: the device executes the steps itself, all-or-abort. A rejected step latches every device the program touched.",
+          "type": "object",
+          "required": [
+            "op",
+            "steps"
+          ],
+          "properties": {
+            "expect_completed": {
+              "description": "If set, the receipt's `completed` must equal it. A program that is expected to be refused says `false` here.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "program"
+              ]
+            },
+            "steps": {
+              "description": "The writes, in order. Each names a device and a channel and carries a natural-JSON value.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ProgramStep"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The world acts on a channel: the value is set without asking the envelope, the write rate or the interlock, and readable channels (a lock state, a temperature) can be reached — exactly the ones no command could write. Only simulators implement it; on a transport that cannot inject faults the step fails and says so.",
+          "type": "object",
+          "required": [
+            "channel",
+            "device",
+            "op",
+            "value"
+          ],
+          "properties": {
+            "channel": {
+              "description": "The channel the world changes; it must exist on the device.",
+              "type": "string"
+            },
+            "device": {
+              "description": "The device the world acts on.",
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "disturb"
+              ]
+            },
+            "value": {
+              "description": "The value physics imposes, as natural JSON."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Abort / emergency-stop one device. It refuses writes until an operator clears the latch — which is not a scenario step, because an agent does not unlatch its own abort. An abort on a latched device keeps the first reason.",
+          "type": "object",
+          "required": [
+            "device",
+            "op",
+            "reason"
+          ],
+          "properties": {
+            "device": {
+              "description": "The device to latch.",
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "abort"
+              ]
+            },
+            "reason": {
+              "description": "Why, recorded verbatim; must not be blank.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "FORGET a cell and every trace of it: its links, its grants, and — when it held the last grant on a device — that device, which is released and aborted.",
+          "type": "object",
+          "required": [
+            "cell",
+            "op"
+          ],
+          "properties": {
+            "cell": {
+              "description": "The cell to remove; it must exist.",
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "forget"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Transport": {
+      "description": "The transport a scenario runs on when it is loaded from a file.",
+      "oneOf": [
+        {
+          "description": "The six-device mock lab, [`MockMHS::new()`]: arm, bath, incubator, microscope, plate handler, laser. The default.",
+          "type": "string",
+          "enum": [
+            "mock"
+          ]
+        },
+        {
+          "description": "The demo quilt sheet, [`QuiltDeviceProfile::demo`] with the device id `quilt-demo`: one device that is a live sheet. It has no fault injection, so a `disturb` step fails on it.",
+          "type": "string",
+          "enum": [
+            "quilt_demo"
+          ]
+        }
+      ]
+    }
+  }
+}

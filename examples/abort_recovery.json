@@ -1,23 +1,25 @@
 {
-  "$type": "Program",
-  "device": "mock-arm-01",
-  "description": "The 5+1+1 story end-to-end: destructive channel written under an explicit grant, then released by FORGET (abort). C9 — abort parks writable channels at the safe end of their range.",
-  "all_or_abort": true,
-  "note": "engine.scram is destructive; requires hold_grant then release_grant (A-7). After abort, the device latches until clear_abort is called by an operator (off-trait).",
-  "interlocks": {
-    "hold_grant": ["gripper.cmd"],
-    "release_grant_after": true
-  },
+  "$type": "Scenario",
+  "name": "abort and recovery: a destructive cell under a grant, then FORGET",
+  "description": "The 5+1+1 story on the demo quilt sheet (transport quilt_demo: one device, quilt-demo, whose channels are the cells of a live boat-controller sheet). A destructive channel is written only under an explicit interlock grant, and the grant is released by FORGET, which aborts the device. engine.scram kills the engine; it is destructive and, having no range, is refused for the grant alone — the step expecting grant_required states that. With the grant held by the 'scram' cell the write lands and reads back true. Forgetting that cell releases the last grant on the sheet, so the adapter aborts the sheet: pump.duty is parked at the floor of its contract (0) and the sheet latches. The next write is refused with aborted, and the scram itself stays true because it has no range to be parked at — the engine stays dead. (The 'scram_state' cell exists because a forgotten cell cannot be viewed: it watches the same channel without holding the grant.) Recovery is an operator action (clear_abort, off-trait) with no scenario step on purpose: an agent does not unlatch its own abort. This transport is a live sheet, not a simulator, so it cannot inject faults; a disturb step on it would fail.",
+  "transport": "quilt_demo",
   "steps": [
-    { "device": "mock-arm-01", "channel": "gripper.cmd", "value": { "Float": 1.0 } }
-  ],
-  "post_steps": [
-    { "device": "mock-arm-01", "action": "abort", "reason": "operator tripped estop" }
-  ],
-  "expected_receipt": { "accepted_steps": 1, "completed": true, "abort_reason": null },
-  "post_abort_state": {
-    "gripper.cmd": "parked at 0.0 (safe end of 0..1)",
-    "joint1.target": "parked at -90.0 (safe end of -90..90)",
-    "latched": true
-  }
+    { "op": "bind_device", "cell": "pump",        "device": "quilt-demo", "channel": "pump.duty" },
+    { "op": "bind_device", "cell": "depth",       "device": "quilt-demo", "channel": "bilge.depth" },
+    { "op": "bind_device", "cell": "scram",       "device": "quilt-demo", "channel": "engine.scram", "hands": ["operator"] },
+    { "op": "bind_device", "cell": "scram_state", "device": "quilt-demo", "channel": "engine.scram" },
+
+    { "op": "view", "cell": "depth", "expect": { "near": [0.12, 0.001] } },
+    { "op": "effect", "cell": "pump", "value": 60.0, "expect": { "near": [60.0, 0.001] } },
+
+    { "op": "effect", "cell": "scram", "value": true, "expect": { "error": "grant_required" } },
+    { "op": "grant", "cell": "scram", "device": "quilt-demo", "channel": "engine.scram" },
+    { "op": "effect", "cell": "scram", "value": true, "expect": { "eq": true } },
+    { "op": "view", "cell": "scram", "expect": { "eq": true } },
+
+    { "op": "forget", "cell": "scram" },
+    { "op": "view", "cell": "pump", "expect": { "near": [0.0, 0.001] } },
+    { "op": "effect", "cell": "pump", "value": 10.0, "expect": { "error": "aborted" } },
+    { "op": "view", "cell": "scram_state", "expect": { "eq": true } }
+  ]
 }

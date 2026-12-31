@@ -382,7 +382,7 @@ impl MhsClient for QuiltDeviceProfile {
         if cell.kind != SheetCellKind::Io {
             return Err(MhsError::BadValue(format!("{channel} is not an IO cell")));
         }
-        // Value sanity — same step and same order as `MockDevice::enforce`:
+        // Value sanity — same step and same order as `SimDevice::enforce`:
         // a non-finite number is never a value, and a value of the wrong
         // shape for the channel is refused before anyone is sent to fetch a
         // grant. The kind is inferred from the cell's current value exactly

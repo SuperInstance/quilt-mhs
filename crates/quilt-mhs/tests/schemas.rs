@@ -21,6 +21,8 @@ fn committed_schemas_match_generated() {
         ("mhs-telemetry-sample.schema.json", "Sample"),
         ("mhs-program-receipt.schema.json", "ProgramReceipt"),
         ("mhs-abort-receipt.schema.json", "AbortReceipt"),
+        ("mhs-device-spec.schema.json", "DeviceSpec"),
+        ("mhs-scenario.schema.json", "Scenario"),
     ] {
         let committed: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")),
@@ -40,7 +42,13 @@ fn committed_schemas_match_generated() {
             "ProgramReceipt" => {
                 serde_json::to_value(schemars::schema_for!(ProgramReceipt)).unwrap()
             }
-            _ => serde_json::to_value(schemars::schema_for!(AbortReceipt)).unwrap(),
+            "AbortReceipt" => serde_json::to_value(schemars::schema_for!(AbortReceipt)).unwrap(),
+            "DeviceSpec" => {
+                serde_json::to_value(schemars::schema_for!(quilt_mhs::mhs::file::DeviceSpec))
+                    .unwrap()
+            }
+            _ => serde_json::to_value(schemars::schema_for!(quilt_mhs::mhs::scenario::Scenario))
+                .unwrap(),
         };
         assert_eq!(
             committed, generated,
@@ -84,18 +92,32 @@ fn examples_parse_into_types() {
             .as_str()
             .expect("examples carry a $type discriminator")
             .to_string();
+        // The four vocabulary examples are parsed as the bare types, so
+        // the discriminator is removed first (the manifest vocabulary is
+        // strict and refuses unknown fields on purpose).
+        let mut bare = v.clone();
+        if let Some(obj) = bare.as_object_mut() {
+            obj.remove("$type");
+        }
         match ty.as_str() {
             "DeviceManifest" => {
-                let _: DeviceManifest = serde_json::from_value(v).unwrap();
+                let _: DeviceManifest = serde_json::from_value(bare).unwrap();
             }
             "SafetyEnvelope" => {
-                let _: SafetyEnvelope = serde_json::from_value(v).unwrap();
+                let _: SafetyEnvelope = serde_json::from_value(bare).unwrap();
             }
             "Command" => {
-                let _: Command = serde_json::from_value(v).unwrap();
+                let _: Command = serde_json::from_value(bare).unwrap();
             }
             "Sample" => {
-                let _: Sample = serde_json::from_value(v).unwrap();
+                let _: Sample = serde_json::from_value(bare).unwrap();
+            }
+            // Round-2 runnable scenarios: the typed file format behind the
+            // cookbook. `tests/scenarios.rs` runs each one; here it only
+            // has to parse.
+            "Scenario" => {
+                let _: quilt_mhs::mhs::scenario::Scenario =
+                    serde_json::from_value(v.clone()).unwrap();
             }
             // Phase-215 scenario files: vocabulary-only until the scenario
             // runner lands. We still hold them to their contract: every

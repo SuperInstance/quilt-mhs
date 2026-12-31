@@ -96,7 +96,7 @@ vocabulary: it *produces* a manifest rather than consuming one.
 
 Every write crossing `MhsClient::write` is checked **by the device**, never
 by the agent and never by the adapter. The reference implementation is
-`MockDevice::enforce` (`mhs/mock.rs`); `QuiltDeviceProfile::write` follows
+`SimDevice::enforce` (`mhs/mock.rs`); `QuiltDeviceProfile::write` follows
 the same order, with the two deviations noted at the end of this section.
 The checks run in a fixed sequence and the first failure wins:
 
@@ -109,7 +109,7 @@ The checks run in a fixed sequence and the first failure wins:
 | 5 | Is the value inside the declared range, the enforced channel limit, and the write-rate limit? | `MhsError::SafetyViolation` |
 | 6 | Is the channel destructive with no interlock grant held? | `MhsError::GrantRequired` |
 
-(The doc comment on `MockDevice::enforce`, repeated on `MhsClient`, numbers
+(The doc comment on `SimDevice::enforce`, repeated on `MhsClient`, numbers
 this as five steps: the mock only searches its writable list, so for it
 "exists" and "is writable" are one lookup. The quilt sheet separates them
 because it knows the cell and still refuses the write.)
@@ -240,7 +240,7 @@ Rust, and `MockMHS` is the only transport.
 | `crates/quilt-mhs/src/lib.rs` | Crate root: `#![forbid(unsafe_code)]`, module tree, the few re-exports (`QuiltMhsAdapter`, `QuiltDeviceProfile`, `SheetRuntime`, `MhsClient`, `MockMHS`). |
 | `src/mhs/types.rs` | The vocabulary seam. `MhsValue`, `ChannelKind`, `Channel`, `SafetyEnvelope`, `DeviceManifest`, `Sample`, `Command`, `ProgramReceipt`, `AbortReceipt`, `MhsError`. |
 | `src/mhs/client.rs` | PORT 1. The `MhsClient` trait: six required methods, three defaults. |
-| `src/mhs/mock.rs` | `MockMHS` and the six-device lab. `MockDevice::enforce` is the reference envelope check; `tick` is the control-loop step; `journal` makes purity and monotonicity observable. `clear_abort` is operator-side, off the trait on purpose. |
+| `src/mhs/mock.rs` | `MockMHS` and the six-device lab. `SimDevice::enforce` is the reference envelope check; `tick` is the control-loop step; `journal` makes purity and monotonicity observable. `clear_abort` is operator-side, off the trait on purpose. |
 | `src/mhs/conformance.rs` | `run_conformance`, `core_passes`, `CheckResult`. The contract every transport must pass. |
 | `src/controller/mod.rs` | `QuiltMhsAdapter`: cells, links, hands, device bindings, interlock grants, FORGET teardown, the opcode journal. |
 | `src/device/mod.rs` | PORT 2. `SheetCell`, `SheetCellKind`, `SheetRuntime`, `QuiltDeviceProfile` and its `MhsClient` impl. |

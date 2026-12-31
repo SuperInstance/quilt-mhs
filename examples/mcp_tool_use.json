@@ -1,20 +1,27 @@
 {
-  "$type": "McpToolTrace",
-  "transport": "mcp",
-  "tool": "mhs.write",
-  "description": "How a Claude-side MCP tool-call maps onto MhsClient::write. The McpMhs transport (Phase 215) sends this as a JSON-RPC 2.0 'tools/call' over stdio or HTTP. The same trace works for CliMhs and HttpMhs.",
-  "arguments": { "device": "mock-thermal-01", "channel": "bath.setpoint", "value": { "Float": 65.0 } },
-  "expected_return": { "device": "mock-thermal-01", "channel": "bath.setpoint", "value": { "Float": 65.0 }, "t": 10.0 },
-  "agent_loop": [
-    { "step": 1, "mcp": "tools/call mhs.read",       "args": { "device": "mock-thermal-01", "channel": "bath.temperature" }, "purpose": "VIEW the current state" },
-    { "step": 2, "compute": "setpoint = temperature + 25.0 (ramp to target)" },
-    { "step": 3, "mcp": "tools/call mhs.write",      "args": { "device": "mock-thermal-01", "channel": "bath.setpoint", "value": { "Float": 65.0 } }, "purpose": "EFFECT to ramp" },
-    { "step": 4, "mcp": "tools/call mhs.poll",       "args": { "dt": 1.0 }, "purpose": "TICK — advance the machine control loop" },
-    { "step": 5, "mcp": "tools/call mhs.read",       "args": { "device": "mock-thermal-01", "channel": "bath.temperature" }, "purpose": "verify approach" }
-  ],
-  "error_classes": {
-    "SafetyViolation": "do NOT retry; the device refused because the value is outside the declared envelope",
-    "GrantRequired":   "issue mhs.hold_grant for destructive channels before re-issuing mhs.write",
-    "Aborted":         "device is latched; an operator must call mhs.clear_abort (off-trait) before any further writes"
-  }
+  "$type": "Scenario",
+  "name": "agent loop: read, compute, write, tick, read again",
+  "description": "The loop an agent drives through MCP tools (the server itself is Round 3; this file is the sequence of tool calls in the form the runner can execute today): mhs_read to see where the bath is, a computation, mhs_write to move the setpoint, mhs_poll to let time pass, mhs_read again to check. The computation is the agent's and is written here as the numbers it produced. The bath starts at 22 degC; the agent never commands more than 25 degC ahead of what it reads, so the first setpoint is 47 degC (22 + 25). Sixty seconds later (three time constants of 20 s) the bath reads 45.755 degC; the agent computes min(45.755 + 25, 65) = 65 degC, the goal, and writes it. After 120 s more the bath reads 64.952 degC. The agent then hands the hold to the device as a code file — setpoint 65 degC, pump at 80 % so the bath circulates — and after another 60 s reads 64.998 degC, within 0.003 degC of the goal. The bath has no write-rate limit, so the program may rewrite the setpoint the agent wrote a minute earlier.",
+  "transport": "mock",
+  "steps": [
+    { "op": "bind_device", "cell": "temp", "device": "mock-thermal-01", "channel": "bath.temperature" },
+    { "op": "bind_device", "cell": "set",  "device": "mock-thermal-01", "channel": "bath.setpoint", "hands": ["agent"] },
+    { "op": "bind_device", "cell": "pump", "device": "mock-thermal-01", "channel": "pump.duty" },
+
+    { "op": "view", "cell": "temp", "expect": { "near": [22.0, 0.001] } },
+    { "op": "effect", "cell": "set",  "value": 47.0, "expect": { "near": [47.0, 0.001] } },
+    { "op": "tick", "dt": 60.0 },
+    { "op": "view", "cell": "temp", "expect": { "near": [45.755, 0.01] } },
+
+    { "op": "effect", "cell": "set",  "value": 65.0, "expect": { "near": [65.0, 0.001] } },
+    { "op": "tick", "dt": 120.0 },
+    { "op": "view", "cell": "temp", "expect": { "near": [64.952, 0.01] } },
+
+    { "op": "program", "expect_completed": true, "steps": [
+      { "device": "mock-thermal-01", "channel": "bath.setpoint", "value": 65.0 },
+      { "device": "mock-thermal-01", "channel": "pump.duty",    "value": 80.0 }
+    ] },
+    { "op": "tick", "dt": 60.0 },
+    { "op": "view", "cell": "temp", "expect": { "near": [64.998, 0.01] } }
+  ]
 }

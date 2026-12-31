@@ -39,3 +39,4 @@ pub use controller::QuiltMhsAdapter;
 pub use device::{QuiltDeviceProfile, SheetCellKind, SheetRuntime};
 pub use mhs::client::MhsClient;
 pub use mhs::mock::MockMHS;
+pub use mhs::scenario::Scenario;

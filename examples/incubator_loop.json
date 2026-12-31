@@ -1,14 +1,26 @@
 {
-  "$type": "Program",
-  "device": "mock-incubator-01",
-  "description": "CO2 drift-correction: bring the chamber to mammalian-cell-culture standard (37 degC, 5% CO2, 95% humidity). The canonical 'set up an experiment' step.",
-  "all_or_abort": true,
+  "$type": "Scenario",
+  "name": "incubator drift correction",
+  "description": "A chamber temperature drifts and the controller brings it back to the 37 degC mammalian-cell-culture standard. The world cools the chamber to 35.5 degC (disturb: a door left open), the controller reads the drift, boosts the setpoint to 37.5 degC for 30 s to make up the deficit, returns it to 37.0, and waits: the mock chamber relaxes toward its setpoint with a 30 s time constant, so after 30 + 60 s it reads 36.968 degC and after another 60 s, 36.996 degC. The chamber.setpoint channel accepts one command per second, which is why a tick sits between the two writes. Throughout the run the door interlock is held by the 'door' cell (door.lock is destructive: unlatching mid-experiment collapses the gas environment). Forgetting that cell at the end is the safety teardown: it held the last grant on the incubator, so the adapter releases the grant and aborts the device, which parks every setpoint and latches; the last step proves the latch by expecting the next write to fail with `aborted`. Clearing that latch is an operator action (clear_abort), deliberately not a scenario step.",
+  "transport": "mock",
   "steps": [
-    { "device": "mock-incubator-01", "channel": "chamber.setpoint",         "value": { "Float": 37.0 } },
-    { "device": "mock-incubator-01", "channel": "chamber.co2_setpoint",     "value": { "Float": 5.0  } },
-    { "device": "mock-incubator-01", "channel": "chamber.humidity_setpoint","value": { "Float": 95.0 } }
-  ],
-  "preconditions": ["chamber door closed", "CO2 tank above 10%"],
-  "postconditions": ["chamber.temperature within 0.5 degC of 37", "chamber.co2 within 0.2% of 5"],
-  "expected_receipt": { "accepted_steps": 3, "completed": true, "abort_reason": null }
+    { "op": "bind_device", "cell": "set",  "device": "mock-incubator-01", "channel": "chamber.setpoint", "hands": ["curator"] },
+    { "op": "bind_device", "cell": "temp", "device": "mock-incubator-01", "channel": "chamber.temperature" },
+    { "op": "bind_device", "cell": "door", "device": "mock-incubator-01", "channel": "door.lock" },
+    { "op": "grant", "cell": "door", "device": "mock-incubator-01", "channel": "door.lock" },
+
+    { "op": "disturb", "device": "mock-incubator-01", "channel": "chamber.temperature", "value": 35.5 },
+    { "op": "view", "cell": "temp", "expect": { "near": [35.5, 0.001] } },
+
+    { "op": "effect", "cell": "set", "value": 37.5, "expect": { "near": [37.5, 0.001] } },
+    { "op": "tick", "dt": 30.0 },
+    { "op": "effect", "cell": "set", "value": 37.0, "expect": { "near": [37.0, 0.001] } },
+    { "op": "tick", "dt": 60.0 },
+    { "op": "view", "cell": "temp", "expect": { "near": [36.968, 0.01] } },
+    { "op": "tick", "dt": 60.0 },
+    { "op": "view", "cell": "temp", "expect": { "near": [36.996, 0.01] } },
+
+    { "op": "forget", "cell": "door" },
+    { "op": "effect", "cell": "set", "value": 37.0, "expect": { "error": "aborted" } }
+  ]
 }

@@ -13,697 +13,127 @@
 //! - [`mock_plate_handler`] — a 96-well plate handler (HTS canonical).
 //! - [`mock_laser`] — the QuEra-style Rydberg laser lock (F12).
 //!
+//! Each device has a manifest constructor ([`mock_arm`], …) and an
+//! initial-state constructor ([`mock_arm_state`], …). [`MockMHS::new`]
+//! assembles the six into a [`Lab`] — the simulator in
+//! [`crate::mhs::sim`], which does the enforcing, latching, ticking and
+//! journaling for every lab, mock or not. Two of the six, the bath and
+//! the laser, also exist as JSON a vendor can copy
+//! (`examples/devices/`, loaded by [`crate::mhs::file`]).
+//!
 //! MockMHS *enforces* its declared envelope (violations reject and leave
 //! state untouched), keeps an append-only journal (TICK_monotonicity,
 //! VIEW_purity observable from outside), latches after abort, and steps
-//! its own control loop via [`MockMHS::tick`](crate::mhs::mock::MockMHS::tick) — the machine side of
-//! quilt's TICK.
+//! its own control loop via [`tick`](crate::mhs::sim::Lab::tick) — the
+//! machine side of quilt's TICK.
 //!
-//! Two things are deliberately NOT on the [`MhsClient`] trait, because an
-//! agent must never do them: [`MockMHS::clear_abort`] (an agent does not
-//! unlatch its own abort) and [`MockMHS::disturb`] (physics does not ask
-//! the envelope for permission). They exist so operators and scenarios can
+//! Two things are deliberately NOT on the
+//! [`MhsClient`](crate::mhs::client::MhsClient) trait, because an agent
+//! must never do them: [`clear_abort`](crate::mhs::sim::Lab::clear_abort)
+//! (an agent does not unlatch its own abort) and
+//! [`disturb`](crate::mhs::sim::Lab::disturb) (physics does not ask the
+//! envelope for permission). They exist so operators and scenarios can
 //! put the lab into states an honest transport would never command.
 
-use crate::mhs::client::MhsClient;
+use crate::mhs::sim::{Lab, SimDevice};
 use crate::mhs::types::*;
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-/// One journaled device event; append-only. The journal is the mock's
-/// flight recorder: everything that changed a device, or could have, is
-/// in here in order — which is what lets a test tell "the read was pure"
-/// from "the read happened to return the same value".
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum JournalEntry {
-    /// A command the envelope accepted and the device applied, at device
-    /// time `t`.
-    Write {
-        /// The device the command was for.
-        device: DeviceId,
-        /// The channel written.
-        channel: String,
-        /// The value the device stored.
-        value: MhsValue,
-        /// Device time of the write.
-        t: f64,
-    },
-    /// A telemetry read at device time `t`. Reads never change state; they
-    /// are journaled only so VIEW_purity can be checked from outside (a
-    /// read must add exactly one `Read` and nothing else).
-    Read {
-        /// The device read.
-        device: DeviceId,
-        /// The channel read.
-        channel: String,
-        /// Device time of the read.
-        t: f64,
-    },
-    /// The device latched. `reason` is what the caller passed — an abort
-    /// request, or "program step rejected" when a program tripped the
-    /// envelope.
-    Abort {
-        /// The device that latched.
-        device: DeviceId,
-        /// Why, verbatim.
-        reason: String,
-        /// Device time of the abort.
-        t: f64,
-    },
-    /// An operator cleared the device's latch.
-    ClearAbort {
-        /// The device that was unlatched.
-        device: DeviceId,
-        /// Device time of the clear.
-        t: f64,
-    },
-    /// The control loop advanced by `dt` seconds, to device time `t`.
-    Tick {
-        /// How far the loop advanced.
-        dt: f64,
-        /// Device time after the advance.
-        t: f64,
-    },
-    /// Operator-side physics injection ([`MockMHS::disturb`]): the channel
-    /// took `value` from the world, not from a command. No path reachable
-    /// through [`MhsClient`] ever produces this entry.
-    Disturb {
-        /// The device the world acted on.
-        device: DeviceId,
-        /// The channel the world changed.
-        channel: String,
-        /// The value physics imposed.
-        value: MhsValue,
-        /// Device time of the disturbance.
-        t: f64,
-    },
-}
+pub use crate::mhs::sim::JournalEntry;
 
-#[derive(Debug, Clone)]
-struct MockDevice {
-    manifest: DeviceManifest,
-    /// channel -> current value
-    state: BTreeMap<String, MhsValue>,
-    /// channel -> last write time (rate limiting)
-    last_write: BTreeMap<String, f64>,
-    /// first-order dynamics: channel -> (tau, toward-channel)
-    lag: Vec<(String, String, f64)>,
-    aborted: Option<String>,
-}
+/// The pre-built mock lab: the six devices named in the module docs, on
+/// one bus. It *is* a [`Lab`] — the simulator in [`crate::mhs::sim`] — so
+/// everything that runs against a lab runs against the mock, and a test
+/// that outgrows the six devices builds its own with
+/// [`Lab::empty`](Lab::empty) and keeps the same transport.
+pub type MockMHS = Lab;
 
-impl MockDevice {
-    /// Decide whether a write may land. The order is the contract:
-    ///
-    /// 1. latched? → `Aborted`
-    /// 2. channel exists and is writable? → `Unknown`
-    /// 3. value is sane for the channel? → `BadValue` (non-finite numbers;
-    ///    values of the wrong [`ChannelKind`])
-    /// 4. inside the declared range / enforced limit / write rate? →
-    ///    `SafetyViolation`
-    /// 5. destructive and ungranted? → `GrantRequired`
-    ///
-    /// The envelope (3–4) is checked BEFORE the interlock (5) on purpose:
-    /// an out-of-limit value is wrong no matter who is asking, and telling
-    /// an agent "get a grant" when the real problem is "250 µL overflows
-    /// the well" sends it down the wrong recovery path.
-    ///
-    /// The write rate (4) is a minimum spacing between accepted writes: a
-    /// write is refused when less than `1 / hz` seconds have passed since
-    /// the last one the device accepted, and that includes *no* time at
-    /// all. Two commands in the same instant are two commands, and a
-    /// limiter that let a burst through because the clock had not moved
-    /// would not be limiting anything.
-    fn enforce(&self, channel: &str, value: &MhsValue, now: f64, has_grant: bool) -> MhsResult<()> {
-        let key = format!("{}:{}", self.manifest.device_id, channel);
-        if let Some(reason) = &self.aborted {
-            return Err(MhsError::Aborted(reason.clone()));
-        }
-        let ch = self
-            .manifest
-            .writable
-            .iter()
-            .find(|c| c.name == channel)
-            .ok_or_else(|| MhsError::Unknown(key.clone()))?;
-        let limit = self.manifest.safety.channel_limits.get(channel);
-        if let MhsValue::Float(v) = value {
-            if !v.is_finite() {
-                return Err(MhsError::BadValue(format!(
-                    "{key}: NaN and infinities are never values"
-                )));
-            }
-        }
-        if !ch.kind.accepts(value) {
-            return Err(MhsError::BadValue(format!(
-                "{key}: channel is {:?}, got {value:?}",
-                ch.kind
-            )));
-        }
-        // Range and limit apply to the numeric view: numbers, and the
-        // index form of an enum value. Integers are compared exactly
-        // (see `interval_contains`). An enum written by name is not
-        // range-checked (names are checked against nothing yet — A-11).
-        let numeric = value.as_f64();
-        if let (Some(_), Some(range)) = (numeric, ch.range) {
-            if !interval_contains(value, range.0, range.1) {
-                return Err(MhsError::SafetyViolation(
-                    key,
-                    format!("value {value:?} outside declared range {range:?}"),
-                ));
-            }
-        }
-        if let (Some(_), Some(limit)) = (numeric, limit) {
-            if !interval_contains(value, limit.0, limit.1) {
-                return Err(MhsError::SafetyViolation(
-                    key,
-                    format!("value {value:?} outside enforced limit {limit:?}"),
-                ));
-            }
-        }
-        if let (Some(prev), Some(&hz)) = (
-            self.last_write.get(channel),
-            self.manifest.safety.max_write_rate_hz.get(channel),
-        ) {
-            // `prev` is the time of the last ACCEPTED write, so a refused
-            // write never widens or shortens the window. The clock never
-            // goes backwards, so `now - prev < period` also covers the
-            // same-instant burst.
-            if hz > 0.0 && (now - *prev) < 1.0 / hz {
-                return Err(MhsError::SafetyViolation(
-                    key,
-                    format!("write rate exceeds {hz} Hz"),
-                ));
-            }
-        }
-        if ch.destructive && self.manifest.safety.destructive_requires_grant && !has_grant {
-            // The mock resolves grants at transport level (A-7): the
-            // controller's interlock hold is what unlocks the channel.
-            return Err(MhsError::GrantRequired(format!("{key} is destructive")));
-        }
-        Ok(())
-    }
-
-    fn sample(&self, channel: &str, t: f64) -> MhsResult<Sample> {
-        let known = self.manifest.readable.iter().any(|c| c.name == channel)
-            || self.manifest.writable.iter().any(|c| c.name == channel);
-        if !known {
-            return Err(MhsError::Unknown(format!(
-                "{}:{}",
-                self.manifest.device_id, channel
-            )));
-        }
-        Ok(Sample {
-            device: self.manifest.device_id.clone(),
-            channel: channel.to_string(),
-            value: self.state.get(channel).cloned().unwrap_or(MhsValue::Null),
-            t,
-        })
-    }
-}
-
-/// In-memory MHS transport: the six-device mock lab, with full safety
-/// enforcement and an append-only journal. `clock` advances only via
-/// [`tick`](Self::tick).
-///
-/// What a write must get past, in order (see `MockDevice::enforce`): not
-/// latched → the channel exists and is writable → the value is finite and
-/// of the channel's kind → inside range, limit and write rate → a grant,
-/// if the channel is destructive. A refused write changes nothing — not
-/// the value, not the clock, not the rate-limit bookkeeping.
-///
-/// Grants are held per `(device, channel)` and are transport-level state
-/// (A-7). Releasing a grant that is not held is a no-op that returns `Ok`:
-/// teardown must be idempotent, and "forget everything about X" may not
-/// fail because X was already forgotten. For the same reason `release_grant`
-/// does not check that the device exists.
-///
-/// Latches are first-out. The reason that stopped a device is the one it
-/// keeps: aborting an already-latched device changes nothing and its
-/// receipt carries the original reason, so a refused command can never
-/// rewrite why the machine stopped. An abort parks every ranged writable at
-/// its range floor (A-9); clearing the latch
-/// ([`clear_abort`](Self::clear_abort)) does not un-park them.
-///
-/// Two operator-side actions are deliberately NOT on [`MhsClient`], because
-/// an agent must never perform them: [`clear_abort`](Self::clear_abort) and
-/// [`disturb`](Self::disturb).
-#[derive(Debug, Clone)]
-pub struct MockMHS {
-    devices: BTreeMap<DeviceId, MockDevice>,
-    /// Held interlock grants: (device, channel). Destructive writes are
-    /// refused without one (A-7).
-    grants: BTreeSet<(DeviceId, String)>,
-    /// The transport's device clock, in seconds. It starts at `0.0` and
-    /// moves only when [`tick`](Self::tick) (hence
-    /// [`poll`](MhsClient::poll)) is called with a finite positive `dt`, so
-    /// every device in the lab shares one monotonic time base — and a
-    /// refused tick leaves it exactly where it was.
-    pub clock: f64,
-    /// Everything that happened, in order: every accepted write, every
-    /// read, every abort and clear, every tick and every
-    /// [`disturb`](Self::disturb). Public so TICK_monotonicity and
-    /// VIEW_purity can be probed from outside and a scenario can assert on
-    /// exactly which commands reached a device. Append-only by convention:
-    /// nothing in the mock ever edits or removes an entry.
-    pub journal: Vec<JournalEntry>,
-}
-
-impl MockMHS {
+impl Lab {
     /// The pre-built lab: the six devices named in the module docs (each
     /// with its initial state and first-order dynamics — for example, the
     /// bath temperature relaxes toward the bath setpoint with a 20 s time
     /// constant), at `t = 0`, unlatched, no grants held, an empty journal.
     pub fn new() -> Self {
-        let mut m = MockMHS {
-            devices: BTreeMap::new(),
-            grants: BTreeSet::new(),
-            clock: 0.0,
-            journal: Vec::new(),
-        };
-        m.add_device(
+        let mut lab = Lab::empty();
+        // `add_device` cannot fail here: the six ids are distinct, and
+        // each device was built (and validated) by `device` below.
+        lab.add_device(device(
             mock_arm(),
             mock_arm_state(),
-            vec![("joint1.angle".into(), "joint1.target".into(), 0.6)],
-        );
-        m.add_device(
+            &[("joint1.angle", "joint1.target", 0.6)],
+        ))
+        .expect("the mock lab's device ids are distinct");
+        lab.add_device(device(
             mock_thermal(),
             mock_thermal_state(),
-            vec![("bath.temperature".into(), "bath.setpoint".into(), 20.0)],
-        );
-        m.add_device(
+            &[("bath.temperature", "bath.setpoint", 20.0)],
+        ))
+        .expect("the mock lab's device ids are distinct");
+        lab.add_device(device(
             mock_incubator(),
             mock_incubator_state(),
-            vec![
-                (
-                    "chamber.temperature".into(),
-                    "chamber.setpoint".into(),
-                    30.0,
-                ),
-                ("chamber.co2".into(), "chamber.co2_setpoint".into(), 60.0),
-                (
-                    "chamber.humidity".into(),
-                    "chamber.humidity_setpoint".into(),
-                    90.0,
-                ),
+            &[
+                ("chamber.temperature", "chamber.setpoint", 30.0),
+                ("chamber.co2", "chamber.co2_setpoint", 60.0),
+                ("chamber.humidity", "chamber.humidity_setpoint", 90.0),
             ],
-        );
-        m.add_device(
+        ))
+        .expect("the mock lab's device ids are distinct");
+        lab.add_device(device(
             mock_microscope(),
             mock_microscope_state(),
-            vec![
-                ("stage.x".into(), "stage.x_target".into(), 0.05),
-                ("stage.y".into(), "stage.y_target".into(), 0.05),
-                ("objective.z".into(), "objective.z_target".into(), 0.02),
+            &[
+                ("stage.x", "stage.x_target", 0.05),
+                ("stage.y", "stage.y_target", 0.05),
+                ("objective.z", "objective.z_target", 0.02),
             ],
-        );
-        m.add_device(
+        ))
+        .expect("the mock lab's device ids are distinct");
+        lab.add_device(device(
             mock_plate_handler(),
             mock_plate_handler_state(),
-            vec![
-                ("arm.x".into(), "arm.x_target".into(), 0.1),
-                ("arm.y".into(), "arm.y_target".into(), 0.1),
-                ("arm.z".into(), "arm.z_target".into(), 0.1),
-                (
-                    "pipette.volume_ul".into(),
-                    "pipette.volume_ul_target".into(),
-                    0.5,
-                ),
+            &[
+                ("arm.x", "arm.x_target", 0.1),
+                ("arm.y", "arm.y_target", 0.1),
+                ("arm.z", "arm.z_target", 0.1),
+                ("pipette.volume_ul", "pipette.volume_ul_target", 0.5),
             ],
-        );
-        m.add_device(
+        ))
+        .expect("the mock lab's device ids are distinct");
+        lab.add_device(device(
             mock_laser(),
             mock_laser_state(),
-            vec![
-                ("piezo.voltage".into(), "piezo.target".into(), 0.02), // 20 ms τ
-            ],
-        );
-        m
-    }
-
-    fn add_device(
-        &mut self,
-        manifest: DeviceManifest,
-        state: BTreeMap<String, MhsValue>,
-        lag: Vec<(String, String, f64)>,
-    ) {
-        // The mock lab is the reference for what a valid manifest looks
-        // like; it must never ship one that `validate()` would reject.
-        debug_assert!(
-            manifest.validate().is_ok(),
-            "invalid mock manifest: {:?}",
-            manifest.validate().unwrap_err()
-        );
-        self.devices.insert(
-            manifest.device_id.clone(),
-            MockDevice {
-                manifest,
-                state,
-                last_write: BTreeMap::new(),
-                lag,
-                aborted: None,
-            },
-        );
-    }
-
-    /// Advance the machine control loop by `dt` seconds — the machine side
-    /// of quilt's TICK. Returns the new device clock.
-    ///
-    /// The device clock only advances (TICK_monotonicity): `dt` must be a
-    /// finite number greater than zero. Zero, negative, NaN and ±∞ are
-    /// [`MhsError::NotMonotonic`] and leave the clock exactly where it was —
-    /// NaN in particular would otherwise poison the clock forever, since
-    /// `NaN <= 0.0` is false and every later comparison against it is too.
-    ///
-    /// Every first-order channel then relaxes toward its target by
-    /// `1 - e^(-dt/τ)`: nothing moves until the loop is stepped, so a
-    /// written setpoint is visible immediately but the physical quantity it
-    /// drives (a temperature, a stage position) only follows when time
-    /// passes. Journaled as a [`JournalEntry::Tick`].
-    pub fn tick(&mut self, dt: f64) -> MhsResult<f64> {
-        let next = self.clock + dt;
-        // A step whose sum is not finite is refused for the same reason NaN
-        // is: an infinite clock poisons every later timestamp, and it
-        // silently switches the write-rate limiter off (inf - inf is NaN,
-        // and NaN compares false against every period).
-        if !(dt.is_finite() && dt > 0.0 && next.is_finite()) {
-            return Err(MhsError::NotMonotonic);
-        }
-        self.clock = next;
-        for dev in self.devices.values_mut() {
-            // first-order relaxation: each lag pair relaxes toward its source
-            for (target_ch, src, tau) in dev.lag.clone() {
-                let cur = dev
-                    .state
-                    .get(&target_ch)
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                let goal = dev.state.get(&src).and_then(|v| v.as_f64()).unwrap_or(cur);
-                let relaxed = cur + (goal - cur) * (1.0 - (-dt / tau).exp());
-                dev.state.insert(target_ch, MhsValue::Float(relaxed));
-            }
-        }
-        self.journal.push(JournalEntry::Tick { dt, t: self.clock });
-        Ok(self.clock)
-    }
-
-    /// Operator-side action: clear a device's abort latch so it accepts
-    /// commands again. NOT on the [`MhsClient`] trait on purpose — an agent
-    /// does not unlatch its own abort; a human decides when a latched
-    /// machine may be driven again.
-    ///
-    /// Clearing the latch does not restore anything the abort changed:
-    /// channels stay parked where [`abort`](MhsClient::abort) put them. No
-    /// grant survives the clear — the abort already dropped them, a grant
-    /// cannot be taken while latched (A-13), and this drops any that a
-    /// transport-level caller might have re-inserted, so an operator's
-    /// clear is a full reset of the interlocks. Returns
-    /// [`MhsError::Unknown`] for a device the transport does not have.
-    /// Journaled as a [`JournalEntry::ClearAbort`].
-    pub fn clear_abort(&mut self, device: &DeviceId) -> MhsResult<()> {
-        let dev = self
-            .devices
-            .get_mut(device)
-            .ok_or_else(|| MhsError::Unknown(device.clone()))?;
-        dev.aborted = None;
-        self.grants.retain(|(d, _)| d != device);
-        self.journal.push(JournalEntry::ClearAbort {
-            device: device.clone(),
-            t: self.clock,
-        });
-        Ok(())
-    }
-
-    /// Number of accepted writes in the journal (VIEW_purity probes read
-    /// this before and after reads: a pure read adds none). Refused writes
-    /// and disturbances are not counted — nothing reached the device.
-    pub fn write_count(&self) -> usize {
-        self.journal
-            .iter()
-            .filter(|e| matches!(e, JournalEntry::Write { .. }))
-            .count()
-    }
-
-    /// Number of reads in the journal. Reads are journaled but never
-    /// change state; this exists so a test can prove that a view really
-    /// went to the device (and that nothing else did).
-    pub fn read_count(&self) -> usize {
-        self.journal
-            .iter()
-            .filter(|e| matches!(e, JournalEntry::Read { .. }))
-            .count()
-    }
-
-    /// Operator-side physics injection: set a channel's value directly.
-    ///
-    /// This is how a scenario makes the *world* misbehave — a lock breaks,
-    /// a door blows open, a chamber drifts — without asking the envelope
-    /// for permission, because physics does not. It therefore bypasses the
-    /// range, the enforced limit, the write rate and the interlock grant,
-    /// and it works on readable channels (`lock.state`,
-    /// `chamber.temperature`): those are exactly the ones no command could
-    /// ever reach. It also works on a latched device — the latch stops
-    /// commands, not reality.
-    ///
-    /// What it does NOT bypass:
-    ///
-    /// - the channel must exist on the device (readable or writable), else
-    ///   [`MhsError::Unknown`]; an unknown device is `Unknown` too;
-    /// - the value must be a value at all — finite, and of the channel's
-    ///   [`ChannelKind`] — else [`MhsError::BadValue`]. Physics can put a
-    ///   number outside the envelope on a channel; it cannot put a string
-    ///   where a number belongs, and NaN is never a reading.
-    ///
-    /// It is not a command: it does not touch the write-rate bookkeeping
-    /// (a later command is neither blocked nor admitted because of it), it
-    /// is not counted by [`write_count`](Self::write_count), and it is
-    /// journaled as its own [`JournalEntry::Disturb`] so an audit can tell
-    /// the world's doing from the agent's.
-    ///
-    /// It is NOT on the [`MhsClient`] trait and never will be: an agent
-    /// that could call this could step around every limit the device
-    /// enforces. It exists so operators and scenarios can inject faults.
-    /// Returns the resulting sample, as a read of the channel would.
-    pub fn disturb(
-        &mut self,
-        device: &DeviceId,
-        channel: &str,
-        value: MhsValue,
-    ) -> MhsResult<Sample> {
-        let t = self.clock;
-        let key = format!("{device}:{channel}");
-        let dev = self
-            .devices
-            .get_mut(device)
-            .ok_or_else(|| MhsError::Unknown(device.clone()))?;
-        let ch = dev
-            .manifest
-            .readable
-            .iter()
-            .chain(dev.manifest.writable.iter())
-            .find(|c| c.name == channel)
-            .ok_or_else(|| MhsError::Unknown(key.clone()))?;
-        // Same value sanity as a command, for the same reason: a value that
-        // is not finite or not of the channel's kind is not something the
-        // world can produce on that channel.
-        if let MhsValue::Float(v) = value {
-            if !v.is_finite() {
-                return Err(MhsError::BadValue(format!(
-                    "{key}: NaN and infinities are never values"
-                )));
-            }
-        }
-        if !ch.kind.accepts(&value) {
-            return Err(MhsError::BadValue(format!(
-                "{key}: channel is {:?}, got {value:?}",
-                ch.kind
-            )));
-        }
-        dev.state.insert(channel.to_string(), value.clone());
-        self.journal.push(JournalEntry::Disturb {
-            device: device.clone(),
-            channel: channel.to_string(),
-            value: value.clone(),
-            t,
-        });
-        Ok(Sample {
-            device: device.clone(),
-            channel: channel.to_string(),
-            value,
-            t,
-        })
+            &[("piezo.voltage", "piezo.target", 0.02)], // 20 ms τ
+        ))
+        .expect("the mock lab's device ids are distinct");
+        lab
     }
 }
 
-impl Default for MockMHS {
-    fn default() -> Self {
-        Self::new()
+/// Build one mock device from its manifest, its initial state and its
+/// first-order links, or panic: the mock lab is the reference for what a
+/// valid device looks like, so a defect in one of its devices is a bug in
+/// this crate, not a condition a caller could handle.
+fn device(
+    manifest: DeviceManifest,
+    state: BTreeMap<String, MhsValue>,
+    lag: &[(&str, &str, f64)],
+) -> SimDevice {
+    // The mock lab is the reference for what a valid manifest looks like;
+    // it must never ship one that `validate()` would reject.
+    debug_assert!(
+        manifest.validate().is_ok(),
+        "invalid mock manifest: {:?}",
+        manifest.validate().unwrap_err()
+    );
+    let mut dev =
+        SimDevice::new(manifest, state).expect("the mock lab's state must match its manifests");
+    for (actual, source, tau) in lag {
+        dev = dev
+            .with_lag(actual, source, *tau)
+            .expect("the mock lab's lag pairs must name number channels with a positive tau");
     }
-}
-
-impl MhsClient for MockMHS {
-    fn discover(&mut self) -> MhsResult<Vec<DeviceId>> {
-        Ok(self.devices.keys().cloned().collect())
-    }
-
-    fn manifest(&mut self, device: &DeviceId) -> MhsResult<DeviceManifest> {
-        Ok(self
-            .devices
-            .get(device)
-            .ok_or_else(|| MhsError::Unknown(device.clone()))?
-            .manifest
-            .clone())
-    }
-
-    fn read(&mut self, device: &DeviceId, channel: &str) -> MhsResult<Sample> {
-        let t = self.clock;
-        let dev = self
-            .devices
-            .get(device)
-            .ok_or_else(|| MhsError::Unknown(device.clone()))?;
-        let s = dev.sample(channel, t)?;
-        self.journal.push(JournalEntry::Read {
-            device: device.clone(),
-            channel: channel.to_string(),
-            t,
-        });
-        Ok(s)
-    }
-
-    fn write(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
-        let t = self.clock;
-        let has_grant = self.grants.contains(&(device.clone(), channel.to_string()));
-        // enforce + apply atomically
-        {
-            let dev = self
-                .devices
-                .get(device)
-                .ok_or_else(|| MhsError::Unknown(device.clone()))?;
-            dev.enforce(channel, &value, t, has_grant)?;
-        }
-        let dev = self.devices.get_mut(device).unwrap();
-        dev.state.insert(channel.to_string(), value.clone());
-        dev.last_write.insert(channel.to_string(), t);
-        self.journal.push(JournalEntry::Write {
-            device: device.clone(),
-            channel: channel.to_string(),
-            value,
-            t,
-        });
-        dev.sample(channel, t)
-    }
-
-    fn run_program(&mut self, steps: Vec<Command>) -> MhsResult<ProgramReceipt> {
-        let mut done = 0;
-        for (i, step) in steps.iter().enumerate() {
-            match self.write(&step.device, &step.channel, step.value.clone()) {
-                Ok(_) => done += 1,
-                Err(e) => {
-                    // All-or-abort: latch every device the program TOUCHED,
-                    // meaning the devices of the steps that ran — including
-                    // the one that was just refused. A step after the
-                    // failure never reached its device, so that device is
-                    // left alone: aborting PARKS a device's writables, and
-                    // doing that to a machine the failed program never
-                    // commanded would be a side effect, not a safety measure.
-                    let touched: BTreeSet<DeviceId> =
-                        steps[..=i].iter().map(|s| s.device.clone()).collect();
-                    for d in touched {
-                        let _ = self.abort(&d, "program step rejected");
-                    }
-                    return Ok(ProgramReceipt {
-                        accepted_steps: done,
-                        completed: false,
-                        abort_reason: Some(e.to_string()),
-                    });
-                }
-            }
-        }
-        Ok(ProgramReceipt {
-            accepted_steps: done,
-            completed: true,
-            abort_reason: None,
-        })
-    }
-
-    fn abort(&mut self, device: &DeviceId, reason: &str) -> MhsResult<AbortReceipt> {
-        if reason.trim().is_empty() {
-            return Err(MhsError::BadValue(
-                "an abort must say why: the reason is what the operator reads".into(),
-            ));
-        }
-        let dev = self
-            .devices
-            .get_mut(device)
-            .ok_or_else(|| MhsError::Unknown(device.clone()))?;
-        // First-out: the reason that latched the device is the one an
-        // operator needs — it says what actually stopped the machine. A
-        // later abort on an already-latched device (a program stepping on
-        // it, a FORGET arriving after the estop) must not rewrite it,
-        // re-park the channels (a disturbance since the latch is reality,
-        // and parking is not), or add a second Abort to the journal. It
-        // reports the latch as it stands.
-        if let Some(first) = &dev.aborted {
-            return Ok(AbortReceipt {
-                device: device.clone(),
-                reason: first.clone(),
-                latched: true,
-            });
-        }
-        dev.aborted = Some(reason.to_string());
-        // An abort is a safety teardown: every interlock on this device is
-        // dropped with it. Grants are earned, never inherited across a
-        // latch — otherwise a destructive write would sail through, with
-        // no new grant, the moment an operator cleared the abort.
-        self.grants.retain(|(d, _)| d != device);
-        // Safety teardown (A-9): park every ranged writable channel at its
-        // park value — zero when the range contains zero (a joint rests
-        // at 0°, it is not commanded to -90°), otherwise the range floor
-        // (a heater or pump goes to its minimum). Channels without a
-        // range are left as they are.
-        for ch in &dev.manifest.writable {
-            if let Some(park) = ch.park_as_value() {
-                dev.state.insert(ch.name.clone(), park);
-            }
-        }
-        let receipt = AbortReceipt {
-            device: device.clone(),
-            reason: reason.to_string(),
-            latched: true,
-        };
-        self.journal.push(JournalEntry::Abort {
-            device: device.clone(),
-            reason: reason.to_string(),
-            t: self.clock,
-        });
-        Ok(receipt)
-    }
-
-    fn hold_grant(&mut self, device: &DeviceId, channel: &str) -> MhsResult<()> {
-        let dev = self
-            .devices
-            .get(device)
-            .ok_or_else(|| MhsError::Unknown(device.clone()))?;
-        // A grant cannot be taken "through" a latch (A-13): if it could, an
-        // agent could re-arm a destructive channel on an estopped device
-        // and have it fire the moment an operator cleared the latch.
-        if let Some(reason) = &dev.aborted {
-            return Err(MhsError::Aborted(reason.clone()));
-        }
-        self.grants.insert((device.clone(), channel.to_string()));
-        Ok(())
-    }
-
-    fn release_grant(&mut self, device: &DeviceId, channel: &str) -> MhsResult<()> {
-        self.grants.remove(&(device.clone(), channel.to_string()));
-        Ok(())
-    }
-
-    fn poll(&mut self, dt: f64) -> MhsResult<f64> {
-        self.tick(dt)
-    }
-
-    fn disturb(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
-        MockMHS::disturb(self, device, channel, value)
-    }
+    dev
 }
 
 /// Initial state for the mock arm: joint at rest (`joint1.angle` and
@@ -813,11 +243,10 @@ pub fn mock_thermal() -> DeviceManifest {
 // ──────────────────────────────────────────────────────────────────────
 
 /// Initial state for the CO2 incubator: the standard mammalian cell-culture
-/// environment at rest — 37 °C, 5 % CO2, 95 % humidity — with the
-/// temperature and CO2 setpoints equal to their measurements, the humidity
-/// setpoint unset (it reads `Null` until first written; the humidity then
-/// holds at 95 %), and the door locked (`door.lock` = 0). Pairs with
-/// [`mock_incubator`].
+/// environment at rest — 37 °C, 5 % CO2, 95 % humidity — with every
+/// setpoint equal to its measurement (so nothing moves until a setpoint is
+/// written; the humidity holds at 95 %) and the door locked (`door.lock` =
+/// 0). Pairs with [`mock_incubator`].
 pub fn mock_incubator_state() -> BTreeMap<String, MhsValue> {
     [
         ("chamber.temperature", 37.0),
@@ -825,6 +254,7 @@ pub fn mock_incubator_state() -> BTreeMap<String, MhsValue> {
         ("chamber.co2", 5.0),
         ("chamber.co2_setpoint", 5.0),
         ("chamber.humidity", 95.0),
+        ("chamber.humidity_setpoint", 95.0),
         ("door.lock", 0.0),
     ]
     .into_iter()
@@ -888,6 +318,7 @@ pub fn mock_microscope_state() -> BTreeMap<String, MhsValue> {
         ("objective.z_target", 0.0),
         ("camera.exposure_ms", 10.0),
         ("camera.gain", 1.0),
+        ("camera.intensity", 1200.0),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), MhsValue::Float(v)))
@@ -1020,15 +451,15 @@ pub fn mock_plate_handler() -> DeviceManifest {
 
 /// Initial state for the QuEra-style Rydberg laser: unlocked and quiet —
 /// `lock.state` 0 (0 = unlocked, 1 = locking, 2 = locked), no lock error,
-/// piezo at 75 V with its target agreeing, laser current at 0 mA with a
-/// 250 mA target. Pairs with [`mock_laser`].
+/// piezo at 75 V with its target agreeing, and the laser current target
+/// at 250 mA. Every key is a channel the manifest declares. Pairs with
+/// [`mock_laser`].
 pub fn mock_laser_state() -> BTreeMap<String, MhsValue> {
     [
         ("lock.error_hz", 0.0),
         ("lock.state", 0.0), // 0=unlocked, 1=locking, 2=locked
         ("piezo.voltage", 75.0),
         ("piezo.target", 75.0),
-        ("current.ma", 0.0),
         ("current.ma_target", 250.0),
     ]
     .into_iter()

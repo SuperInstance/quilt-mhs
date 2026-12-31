@@ -181,6 +181,7 @@ impl ChannelKind {
 /// `Default` is a `Number` channel with no name — meant only as a base for
 /// `Channel { name, .., ..Default::default() }` literals.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Channel {
     /// Channel name, e.g. `bath.setpoint`, `joint1.target`.
     pub name: String,
@@ -211,6 +212,7 @@ pub struct Channel {
 /// what can be adjusted, and what safety limits will be enforced" — this is
 /// our concretization of that sentence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SafetyEnvelope {
     /// Hard per-channel numeric limits; writes outside are rejected by the
     /// device, not by agent politeness.
@@ -233,6 +235,7 @@ pub struct SafetyEnvelope {
 /// A manifest is a claim; [`DeviceManifest::validate`] is how you check the
 /// claim is internally consistent before trusting it as an envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DeviceManifest {
     /// Stable device identifier, unique on the transport, e.g.
     /// `mock-arm-01`. Every `Command`, `Sample` and `AbortReceipt` names

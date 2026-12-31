@@ -1,23 +1,43 @@
 {
-  "$type": "Program",
-  "device": "mock-plate-handler-01",
-  "description": "96->384 well transfer: aspirate 2.5 uL from source well A1, dispense into destination well A1 of a 384-well plate. F10 'learned procedure' — agent pre-bakes the recipe.",
-  "all_or_abort": true,
-  "interlocks": {
-    "hold_grant": ["pipette.volume_ul_target", "plate.holder"],
-    "release_grant_after": true
-  },
+  "$type": "Scenario",
+  "name": "plate transfer: aspirate at the source well, dispense at the destination",
+  "description": "A 96-well transfer as two code files the plate handler runs itself, with the wait between them written as a tick. Both channels the recipe touches are destructive and need an interlock grant first: pipette.volume_ul_target (every aspiration is a plunge; the device treats the whole channel as destructive) and plate.holder (switching plates mid-protocol). The grants are held by two cells, 'pipette' and 'holder', so each can be forgotten on its own. The first program presents the source plate (holder 1), moves the arm to well A1 at (14, 11, 5) mm and aspirates 2.5 uL; the plunger relaxes toward its target with a 0.5 s time constant, so after 2.5 s it holds 2.483 uL. The second program presents the destination plate (holder 2), moves one well east to (23, 11, 5) mm — the arm follows with a 0.1 s time constant — and dispenses to 0; after another 2.5 s the plunger reads 0.017 uL. arm.x_target accepts at most 100 commands per second, which is why the two programs, 2.5 s apart, each write it once. Forgetting 'pipette' then releases the last grant on that channel, so the adapter aborts the handler: every target parks at 0 and plate.holder reads 0 (no plate presented); the handler stays latched. The adapter's record of the 'holder' grant goes with the abort, so forgetting 'holder' afterwards releases nothing.",
+  "transport": "mock",
   "steps": [
-    { "device": "mock-plate-handler-01", "channel": "plate.holder",            "value": { "Float": 1.0 } },
-    { "device": "mock-plate-handler-01", "channel": "arm.x_target",            "value": { "Float": 14.0 } },
-    { "device": "mock-plate-handler-01", "channel": "arm.y_target",            "value": { "Float": 11.0 } },
-    { "device": "mock-plate-handler-01", "channel": "arm.z_target",            "value": { "Float": 5.0  } },
-    { "device": "mock-plate-handler-01", "channel": "pipette.volume_ul_target", "value": { "Float": 2.5 } },
-    { "device": "mock-plate-handler-01", "channel": "plate.holder",            "value": { "Float": 2.0 } },
-    { "device": "mock-plate-handler-01", "channel": "arm.x_target",            "value": { "Float": 14.0 } },
-    { "device": "mock-plate-handler-01", "channel": "arm.y_target",            "value": { "Float": 11.0 } },
-    { "device": "mock-plate-handler-01", "channel": "arm.z_target",            "value": { "Float": 5.0  } },
-    { "device": "mock-plate-handler-01", "channel": "pipette.volume_ul_target", "value": { "Float": 0.0 } }
-  ],
-  "expected_receipt": { "accepted_steps": 10, "completed": true, "abort_reason": null }
+    { "op": "bind_device", "cell": "holder",  "device": "mock-plate-handler-01", "channel": "plate.holder" },
+    { "op": "bind_device", "cell": "volume",  "device": "mock-plate-handler-01", "channel": "pipette.volume_ul" },
+    { "op": "bind_device", "cell": "pipette", "device": "mock-plate-handler-01", "channel": "pipette.volume_ul_target" },
+    { "op": "bind_device", "cell": "x",       "device": "mock-plate-handler-01", "channel": "arm.x" },
+    { "op": "bind_device", "cell": "y",       "device": "mock-plate-handler-01", "channel": "arm.y" },
+    { "op": "bind_device", "cell": "z",       "device": "mock-plate-handler-01", "channel": "arm.z" },
+
+    { "op": "grant", "cell": "pipette", "device": "mock-plate-handler-01", "channel": "pipette.volume_ul_target" },
+    { "op": "grant", "cell": "holder",  "device": "mock-plate-handler-01", "channel": "plate.holder" },
+
+    { "op": "program", "expect_completed": true, "steps": [
+      { "device": "mock-plate-handler-01", "channel": "plate.holder",            "value": 1.0 },
+      { "device": "mock-plate-handler-01", "channel": "arm.x_target",           "value": 14.0 },
+      { "device": "mock-plate-handler-01", "channel": "arm.y_target",           "value": 11.0 },
+      { "device": "mock-plate-handler-01", "channel": "arm.z_target",           "value": 5.0 },
+      { "device": "mock-plate-handler-01", "channel": "pipette.volume_ul_target", "value": 2.5 }
+    ] },
+    { "op": "tick", "dt": 2.5 },
+    { "op": "view", "cell": "volume", "expect": { "near": [2.483, 0.001] } },
+    { "op": "view", "cell": "x",      "expect": { "near": [14.0, 0.001] } },
+
+    { "op": "program", "expect_completed": true, "steps": [
+      { "device": "mock-plate-handler-01", "channel": "plate.holder",            "value": 2.0 },
+      { "device": "mock-plate-handler-01", "channel": "arm.x_target",           "value": 23.0 },
+      { "device": "mock-plate-handler-01", "channel": "arm.y_target",           "value": 11.0 },
+      { "device": "mock-plate-handler-01", "channel": "arm.z_target",           "value": 5.0 },
+      { "device": "mock-plate-handler-01", "channel": "pipette.volume_ul_target", "value": 0.0 }
+    ] },
+    { "op": "tick", "dt": 2.5 },
+    { "op": "view", "cell": "volume", "expect": { "lte": 0.02 } },
+    { "op": "view", "cell": "x",      "expect": { "near": [23.0, 0.001] } },
+
+    { "op": "forget", "cell": "pipette" },
+    { "op": "view", "cell": "holder", "expect": { "near": [0.0, 0.001] } },
+    { "op": "forget", "cell": "holder" }
+  ]
 }

@@ -100,7 +100,7 @@ The order in which a device checks a write — latched, channel exists,
 channel writable, value sane, range/limit/rate, interlock grant — is a
 contract, documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 pinned by tests in `tests/devices.rs`. If you need to change it, change
-the doc comment on `MockDevice::enforce`, the architecture document and
+the doc comment on `SimDevice::enforce`, the architecture document and
 the pinning tests in the same commit, and say in the commit body which
 recovery path for agents changes as a result.
 

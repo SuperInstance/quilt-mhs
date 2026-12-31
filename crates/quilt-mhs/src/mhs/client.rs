@@ -64,7 +64,7 @@ use crate::mhs::types::*;
 ///    rate-limit bookkeeping entry are exactly as they were. There is no
 ///    "clamp and accept": an out-of-limit value is refused, never adjusted.
 /// 3. **The envelope is checked before the interlock, in a fixed order.**
-///    Mirror the order of `MockDevice::enforce` in `mhs::mock`, which the
+///    Mirror the order of `SimDevice::enforce` in `mhs::mock`, which the
 ///    conformance suite pins:
 ///    1. device latched after an abort → [`MhsError::Aborted`];
 ///    2. channel exists and is writable → [`MhsError::Unknown`];
@@ -153,5 +153,52 @@ pub trait MhsClient {
         Err(MhsError::Transport(
             "fault injection is not supported on this transport".into(),
         ))
+    }
+}
+
+/// A boxed transport is still a transport: every call is forwarded to the
+/// transport inside the box. [`MhsClient`] is object-safe, but a box
+/// around a trait object does not implement the trait on its own, and
+/// code that chooses a transport at run time (the scenario runner, the
+/// CLI) wants one adapter type for all of them.
+impl MhsClient for Box<dyn MhsClient> {
+    fn discover(&mut self) -> MhsResult<Vec<DeviceId>> {
+        (**self).discover()
+    }
+
+    fn manifest(&mut self, device: &DeviceId) -> MhsResult<DeviceManifest> {
+        (**self).manifest(device)
+    }
+
+    fn read(&mut self, device: &DeviceId, channel: &str) -> MhsResult<Sample> {
+        (**self).read(device, channel)
+    }
+
+    fn write(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
+        (**self).write(device, channel, value)
+    }
+
+    fn run_program(&mut self, steps: Vec<Command>) -> MhsResult<ProgramReceipt> {
+        (**self).run_program(steps)
+    }
+
+    fn abort(&mut self, device: &DeviceId, reason: &str) -> MhsResult<AbortReceipt> {
+        (**self).abort(device, reason)
+    }
+
+    fn hold_grant(&mut self, device: &DeviceId, channel: &str) -> MhsResult<()> {
+        (**self).hold_grant(device, channel)
+    }
+
+    fn release_grant(&mut self, device: &DeviceId, channel: &str) -> MhsResult<()> {
+        (**self).release_grant(device, channel)
+    }
+
+    fn poll(&mut self, dt: f64) -> MhsResult<f64> {
+        (**self).poll(dt)
+    }
+
+    fn disturb(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
+        (**self).disturb(device, channel, value)
     }
 }

@@ -170,7 +170,7 @@ every step is a well-formed `Command`, but nothing executes them.
 |---|---|---|
 | First-order relaxation | `MockMHS::tick` | simple, faithful to real dynamics, gives the agent a smooth TICK |
 | Append-only journal | `MockMHS::journal` | TICK_monotonicity and VIEW_purity are observable from outside |
-| Per-channel rate limit | `MockDevice::enforce` | F13 implied speeds/angles are constrained; unit Hz is A-2 |
+| Per-channel rate limit | `SimDevice::enforce` | F13 implied speeds/angles are constrained; unit Hz is A-2 |
 | Destructive-grant + abort-park | `MockMHS::hold_grant` + `MockMHS::abort` | A-6 + A-7 + A-9, the core safety story |
 
 One caution on the last row: `MockMHS::abort` does not clear the
