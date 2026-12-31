@@ -131,7 +131,8 @@ pub struct Transport {
             "Talk the wire protocol to a subprocess instead of hosting devices in this \
              process, so that any language can be the transport. COMMAND is the server's \
              command line, split on whitespace: there is no shell, so nothing is quoted or \
-             expanded, and a server whose command line has a space in an argument needs a \
+             expanded, and the server's stderr is inherited (it mixes with this \
+             command's one JSON error object on stderr), and a server whose command line has a space in an argument needs a \
              wrapper script. {TAKES_EVERY_WORD_AFTER_IT} (`--wire quilt-mhs serve \
              discover` runs `discover` against the server `quilt-mhs serve`; so does \
              `discover --wire quilt-mhs serve`)."
@@ -234,8 +235,9 @@ pub enum Cmd {
          \"value\"}...]}`, with values as plain JSON (`65`, `1.5`, \
          `true`, `\"A1\"`). The device runs the steps in order and stops \
          at the first it refuses; the receipt says how many it accepted \
-         and why it stopped. Exit status is 1 when the program did not \
-         complete."
+         and why it stopped (with `--quiet`, that reason goes to stderr). \
+         Exit status is 1 when the program did not complete. See \
+         `examples/programs/bath_hold.json`."
     ))]
     Program {
         /// The code file to run
@@ -302,11 +304,11 @@ pub enum Cmd {
         "Ask whether a write would be accepted and print the verdict as \
          JSON, without touching the device: `{\"accepted\", \
          \"violations\", \"requires_grant\"}`.",
-        "VALUE is read exactly as `write` reads it. The answer comes from \
-         the device's published manifest, so it covers the channel's kind, \
-         its declared range and its enforced limit — not the write rate \
-         or whether a grant is held, which `requires_grant` reports as a \
-         requirement rather than a verdict."
+        "VALUE is read exactly as `write` reads it. The transport answers with \
+         its own check: a simulated lab runs its real envelope (a latched \
+         device answers `aborted`, a rate-limited channel reports the rate \
+         window); a transport that only publishes a manifest answers from \
+         that. `requires_grant` reports a requirement, not a verdict."
     ))]
     Preflight {
         /// The device the channel lives on
@@ -326,7 +328,9 @@ pub enum Cmd {
          own control loop, so a setpoint's physical quantity moves toward \
          it — and print the new clock.",
         "DT must be a finite number greater than zero; the device refuses \
-         anything else with `not_monotonic` and the clock stays where it \
+         zero, negative and non-finite values with `not_monotonic` and the \
+         clock stays where it was (anything that is not a number is a usage \
+         error, exit 2). The \
          was. The mock bath, for example, relaxes toward its setpoint with \
          a 20 s time constant, so `tick 60` moves it most of the way. The \
          clock belongs to the transport: on one built for this command it \

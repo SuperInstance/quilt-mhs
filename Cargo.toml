@@ -11,7 +11,10 @@ authors = ["The Quilt Authors"]
 repository = "https://github.com/SuperInstance/quilt-mhs"
 description = "Bridge the quilt ecosystem to the Model Hardware Standard (MHS): quilt drives MHS devices, and quilt runtimes expose themselves as MHS devices."
 keywords = ["mhs", "lab-automation", "robotics", "agent", "quilt"]
-categories = ["api-bindings", "hardware-support", "science::robotics"]
+# Valid crates.io slugs only (`science::robotics` is not one: crates.io has
+# `science` without sub-categories). `simulation` is for the mock lab and
+# `mhs::sim`.
+categories = ["api-bindings", "hardware-support", "science", "simulation"]
 readme = "README.md"
 documentation = "https://docs.rs/quilt-mhs"
 

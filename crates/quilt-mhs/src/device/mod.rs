@@ -157,9 +157,10 @@ impl SheetRuntime {
 ///
 /// Every write through the [`MhsClient`] impl is checked by the profile
 /// before it touches the sheet: latched → channel exists and is an IO
-/// cell → value is finite and of the channel's [`ChannelKind`] → interlock
-/// grant (destructive cells only) → contract range. A rejected write
-/// leaves the sheet unchanged.
+/// cell → value is finite and of the channel's [`ChannelKind`] → contract
+/// range → interlock grant (destructive cells only; the envelope is
+/// checked before the interlock, A-12). A rejected write leaves the
+/// sheet unchanged.
 pub struct QuiltDeviceProfile {
     /// The device id this profile answers to; `discover` returns exactly
     /// this one id and every other method refuses a different one.

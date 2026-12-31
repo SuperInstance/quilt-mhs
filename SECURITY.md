@@ -5,10 +5,12 @@
 `quilt-mhs` is an adapter between the quilt ecosystem and Anthropic's
 Model Hardware Standard (MHS). The standard was announced on 2026-08-27 as
 a research preview and has **no public specification or SDK yet**
-([MHS-SPEC-WATCH.md](MHS-SPEC-WATCH.md)). Everything here runs in memory,
-in one process, against mock devices; there is no network transport. The
-safety behavior below is real and tested, but it is our reading of an
-announcement, not a conformance claim against a published standard.
+([MHS-SPEC-WATCH.md](MHS-SPEC-WATCH.md)). Everything here runs against
+simulated devices — the built-in mock lab, or devices described by JSON
+files — in one process or over a local pipe between processes; no real
+hardware is driven and nothing listens on a network. The safety behavior
+below is real and tested, but it is our reading of an announcement, not
+a conformance claim against a published standard.
 
 ## Threat model, in plain language
 
@@ -20,10 +22,19 @@ manifest declares and rejects what it does not allow. The controller
 (`QuiltMhsAdapter`) never pre-validates and never second-guesses a
 rejection; "being polite" is not a safety mechanism.
 
+The same holds for every surface added in 0.2 — the wire protocol
+(`mhs::wire`), the MCP server (`mcp`) and the `quilt-mhs` CLI. Each of
+them is a transport in front of a device and adds no enforcement of its
+own: a call through any of them returns exactly what the same call on the
+device behind it returns, error variant and payload included. A harness
+or a shell is not trusted to enforce anything, and does not try to.
+
 A second, weaker boundary is the **transport**: a buggy implementation
 could clamp instead of rejecting, or accept writes after an abort. The
 conformance suite (`mhs::conformance`) exists to catch that, and includes
-a test that a deliberately lying transport fails it.
+a test that a deliberately lying transport fails it. The suite reports the
+same result, check for check, when it is run directly, over the wire and
+through MCP.
 
 ## Guarantees
 
@@ -71,10 +82,95 @@ match. A transport error during that teardown leaves the grant records
 intact so the FORGET can be retried. `clear_abort` is a full operator
 reset of the interlocks on both `MockMHS` and `QuiltDeviceProfile`.
 
+**Fault injection exists, is off by default, and has no agent-facing
+switch (A-15).** `MhsClient::disturb` sets a channel *without* asking the
+envelope, because physics does not ask permission — a lock breaks, a door
+blows open. It is for simulators and operator consoles only; the default
+implementation answers "unsupported", and a transport facing real
+hardware must not implement it. Nothing an agent can reach offers it: the
+MCP server has no `mhs_disturb` tool and no setting that creates one; a
+wire server built with `WireServer::new` answers `disturb` with
+`forbidden`, and only `WireServer::with_faults` — which the CLI exposes
+as `serve --allow-faults` — forwards it. A disturbance is recorded in the
+audit log under its own name, so the world's doing is never mistaken for
+the agent's.
+
+**The MCP server's only surface is its tools (A-17).**
+`quilt_mhs::mcp::McpServer` speaks JSON-RPC 2.0 over stdio and offers ten
+tools — discover, manifest, read, write, run a program, abort, hold and
+release a grant, preflight, poll — each with a schema generated from the
+Rust type its arguments are decoded into, so what the agent is shown
+cannot drift from what the server accepts. A write the device refused
+comes back as a tool result with `isError: true` and the error's kind,
+not as a protocol error, so the agent learns *why* it was refused. The
+device behind the server still enforces everything above; `mhs_abort` is
+final for an agent, because no tool clears the latch. There is no
+authentication: the transport is a local subprocess reading its stdin, and
+**anyone who can start the process, or write to its stdin, can command
+everything it serves.** It is meant for a harness you run yourself, not
+for a socket.
+
+**The audit log proves the log is intact; it cannot prove it is *the*
+log.** `AuditLog<C>` (feature `audit`) wraps any transport and records
+every call that crosses it — fault injection and preflight included — in
+a SHA-256 hash chain. `verify()` proves, for the records present:
+**content integrity** (every field of a record is as it was written) and
+**order and completeness within the log** (a record removed from the
+middle, reordered or inserted breaks the chain or the numbering, and a
+log whose first record is not record 1 has lost its beginning). It does
+**not** prove:
+
+- **who issued a command.** Nothing authenticates anyone; the log records
+  what crossed the transport, not who was driving.
+- **that the tail is intact.** Removing records from the end leaves a
+  shorter chain that verifies. Pin the head — `head()`, the hash of the
+  last record — somewhere the log cannot reach, and check with
+  `verify_against(pinned_head)`.
+- **that the log was not replaced wholesale.** Anyone who can write the
+  log file can replace it with a new chain that is perfectly consistent.
+- **the time, against the world's clock** — only that the host clock never
+  stepped backwards between two records — **or anything about a call that
+  did not return.** Calls made through `inner_mut()` are not recorded.
+
+**Preflight is advice; the write is the decision (A-18).**
+`MhsClient::preflight` answers "would this value be accepted?" without
+touching the device. The default answer comes from the published manifest
+alone and cannot see the latch, the write-rate window or held grants; the
+mock lab answers with its real envelope, latch and rate window included.
+Either way it is a prediction, not a permission: state can change between
+the question and the write, and the device checks the write again in
+full.
+
 **The code is safe Rust.** `#![forbid(unsafe_code)]` is enforced at the
-crate root. The dependency tree is `serde`, `serde_json` and `schemars`;
-new dependencies require a discussion first
+library crate root; the CLI crate contains no `unsafe` but does not
+carry the lint. The library's direct dependencies are `serde`,
+`serde_json` and `schemars`, plus `sha2` behind the `audit` feature; the
+CLI crate adds `clap`. New dependencies require a discussion first
 ([CONTRIBUTING.md](CONTRIBUTING.md)).
+
+## The command-line interface
+
+`quilt-mhs` (crate `quilt-mhs-cli`) is the wire protocol and the MCP
+server in a binary. It adds no enforcement of its own, and three of its
+options need to be understood before it is pointed at anything:
+
+- **`--allow-faults`** (on `serve` only) makes the server answer `disturb`
+  requests, which bypass the device's envelope (A-15). It is for
+  simulators and operator consoles. **It must never be used with real
+  hardware, and never on a server an agent can reach.** `mcp` has no such
+  option and never exposes fault injection.
+- **`--wire <command>...`** runs the command you name as a child process,
+  with no shell, and trusts what it answers as if it were the device.
+  Only point it at a server you trust.
+- **`serve` and `mcp` have no authentication.** They read requests from
+  stdin until it closes; anyone who can write to that stdin commands the
+  lab. They are for a local subprocess, not a network socket.
+
+Every command builds its transport afresh, so nothing carries over from
+one command to the next: a grant taken by `grant` is gone before the next
+command runs. `conformance` aborts a device and writes a destructive
+channel under a grant; run it against a simulator or a bench device,
+never a production machine.
 
 ## Scope limits — read these before relying on any of the above
 
@@ -83,8 +179,8 @@ new dependencies require a discussion first
   different abort, grant or envelope semantics; the day it ships, the
   adapter is re-checked against it, not assumed compatible.
 - **Not a certified safety function.** Nothing here has been assessed
-  against a machinery-safety standard. The mock devices simulate physics
-  with a first-order lag; no real hardware is driven.
+  against a machinery-safety standard. The simulated devices model
+  physics with a first-order lag; no real hardware is driven.
 - **EU Machinery Regulation.** Regulation (EU) 2023/1230 applies from
   2027-01-20 and covers AI-based safety functions; an MHS file that
   constrains a machine may count as a regulated safety component
@@ -95,20 +191,31 @@ new dependencies require a discussion first
 - **Single writer, synchronous.** The core is synchronous and federation
   is in-process behind a mutex. Concurrent writers, a read racing a
   write, and a write landing after an abort (TOCTOU) are **not modeled**.
-  Ordering and lease semantics for concurrent writers get decided when a
-  real transport lands, and pinned by a new conformance check.
+  The wire protocol and the MCP server are no wider than this: they
+  answer one request at a time, never pipeline responses, and refuse a
+  line longer than `MAX_LINE_BYTES`. Ordering and lease semantics for
+  concurrent writers get decided when a real transport lands, and pinned
+  by a new conformance check.
 - **No authentication or authorization, and no network.** "Operator"
   means "code holding the device handle": anyone with a `MockMHS` or
   `QuiltDeviceProfile` value can call `clear_abort`. `SheetRuntime` is
   public, so in-process code can set a cell directly; the envelope guards
-  the MHS seam, not operator code. Nothing is encrypted or authenticated
-  because nothing crosses a process boundary yet; the wire protocol, CLI
-  and MCP server planned for 0.2 will need their own threat model.
+  the MHS seam, not operator code. The wire protocol and MCP server cross
+  a process boundary over stdio, and nothing on that boundary is
+  encrypted or authenticated — trust comes from controlling which
+  processes can start the server and write to its stdin, not from the
+  protocol. There is no network transport; putting one in front of
+  `serve` or `mcp` (a socket, `ssh`, a proxy) is a deployment decision
+  this code neither makes nor protects.
+- **The audit log is tamper-evident, not tamper-proof.** It is kept in
+  memory and written with `to_jsonl()`; whoever holds the file can
+  replace it. A chain proves a log is intact; only a head pinned
+  elsewhere proves it is the whole log.
 - **Partial application of programs.** A rejected step stops a program
   and the receipt reports how many steps were accepted, but accepted
-  steps stay applied. `MockMHS` and `FederationLink` then abort the
-  device; `QuiltDeviceProfile::run_program` currently stops and reports
-  without latching (a known gap).
+  steps stay applied. The mock lab (`Lab`, which `MockMHS` aliases),
+  `FederationLink` and `QuiltDeviceProfile::run_program` then latch the
+  device.
 
 ## Reporting a vulnerability
 

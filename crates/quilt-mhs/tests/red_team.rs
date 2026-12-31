@@ -4,7 +4,7 @@
 //! Every test here goes through the PUBLIC API only. Tests whose name has no
 //! prefix pin behavior that is CORRECT today: they are the evidence that the
 //! contract holds at that point. Tests prefixed `x_` assert the CORRECT
-//! behavior and currently FAIL: each one is a defect, and its assertion
+//! behavior; every defect they found is fixed and pinned here. Each assertion
 //! message names the hazard in one sentence. None of them has been weakened
 //! to go green.
 //!

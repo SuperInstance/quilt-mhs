@@ -4,7 +4,9 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] — 0.2.0 "The Runnable Lab"
+## [Unreleased]
+
+These changes are planned for release as **0.2.0 "The Runnable Lab"**.
 
 ### Fixed
 
@@ -19,7 +21,6 @@ project adheres to [Semantic Versioning](https://semver.org/).
   could store `inf` from absurd disturbed inputs.
 - `effect` snapshotted every local cell per call; it keeps an undo log of
   the cells it touched instead.
-
 - `main` had four failing tests after the Phase 215 merge (three in
   `tests/devices.rs`, one in `tests/schemas.rs`); all green again.
 - **Safety:** numeric channels (any channel declaring a range or a
@@ -106,7 +107,6 @@ project adheres to [Semantic Versioning](https://semver.org/).
   a pinned head, and says so.
 - `examples/python/mhs.py`: a pure-stdlib reference client for the wire
   protocol, with a demo against `quilt-mhs serve`.
-
 - **Wire protocol** (`mhs::wire`, A-16): newline-delimited JSON
   request/response over any `Read`/`Write`. `WireServer` serves any
   transport over stdio; `WireClient` implements `MhsClient` over a
@@ -132,7 +132,6 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `MhsClient::disturb` with an "unsupported" default (A-15);
   `MhsError` serde derives; schemas for `DeviceSpec`, `Scenario` and
   `WireError`.
-
 - `DeviceManifest::validate()` and `ManifestError` (14 rules): unbounded
   numeric actuators, inverted or non-finite ranges and limits, limits
   naming no channel, ranges on bool/text channels, destructive channels
@@ -154,8 +153,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   Three lying transports (clamping, string-accepting, NaN-tick-accepting)
   and a probe-only enforcer each fail the suite.
 - `MockMHS::disturb()` — operator-side fault injection that bypasses the
-  envelope on purpose and journals it (A-15). Also on `MhsClient` with an
-  "unsupported" default.
+  envelope on purpose and journals it (A-15).
 - `tests/fault_injection.rs` (14) and `tests/red_team.rs` (36 adversarial
   tests, the 21 that found defects now pin the fixes).
 - GitHub Actions CI: rustfmt, clippy `-D warnings`, tests on stable and
@@ -171,3 +169,4 @@ Initial release: the two ports (`MhsClient`, `QuiltDeviceProfile`),
 JSON schemas.
 
 [Unreleased]: https://github.com/SuperInstance/quilt-mhs/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/SuperInstance/quilt-mhs/releases/tag/v0.1.0

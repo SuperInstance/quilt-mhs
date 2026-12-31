@@ -1,6 +1,8 @@
 //! The `quilt-mhs` command-line interface: drive any MHS transport from
-//! a shell, serve one over stdio, run scenarios and conformance. (Round
-//! 3.)
+//! a shell, serve one over stdio, run scenarios and conformance.
+
+// Same rule as the library: no unsafe code.
+#![forbid(unsafe_code)]
 //!
 //! `main` is the whole story in one screen: parse the command line,
 //! build the transport, run the command, and turn the outcome into an
@@ -122,6 +124,19 @@ fn run(cli: &Cli, out: &Out) -> Result<u8, Failure> {
         Cmd::Program { file } => {
             let commands = program::ProgramFile::load(file)?.commands(file)?;
             let receipt = client.run_program(commands)?;
+            // --quiet silences the receipt, never the reason a program
+            // stopped: an incomplete program must still say why on stderr.
+            if !receipt.completed && out.is_quiet() {
+                let why = receipt
+                    .abort_reason
+                    .clone()
+                    .unwrap_or_else(|| "program did not complete".to_string());
+                eprintln!(
+                    "{}",
+                    serde_json::json!({ "error": { "kind": "program_incomplete", "message": why,
+                        "accepted_steps": receipt.accepted_steps } })
+                );
+            }
             ok(out.written(&receipt)).map(|_| u8::from(!receipt.completed))
         }
         Cmd::Abort { device, reason } => ok(out.written(&client.abort(device, reason)?)),
@@ -163,7 +178,7 @@ fn run_scenario(cli: &Cli, path: &Path, out: &Out) -> Result<u8, Failure> {
         ));
     }
     let report = scenario::run_file(path)?;
-    out.text(&report.to_string())?;
+    out.text(&format!("{report}\n"))?;
     Ok(u8::from(!report.passed))
 }
 

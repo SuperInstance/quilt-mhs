@@ -155,10 +155,8 @@ fn an_inverted_or_non_finite_range_is_rejected() {
     writable_mut(&mut m, "pump.duty").range = Some((0.0, f64::INFINITY));
     assert!(matches!(
         m.validate(),
-        Err(ManifestError::BadRange {
-            channel,
-            range: (_, f64::INFINITY)
-        }) if channel == "pump.duty"
+        Err(ManifestError::BadRange { channel, range })
+            if channel == "pump.duty" && range.1 == f64::INFINITY
     ));
 }
 

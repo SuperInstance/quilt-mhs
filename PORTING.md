@@ -2,16 +2,17 @@
 
 You are reading this because either (a) the real Anthropic MHS spec/SDK just
 landed and you want quilt on it, or (b) you have some *other* MHS-shaped
-system and you want the quilt ecosystem to talk to it. Both are the same
-job, and it is deliberately small: **this repo is built so that everything
-that can change lives behind two ports.**
+system — an instrument's SDK, a simulator, a test harness — and you want
+the quilt ecosystem to talk to it. Both are the same job, and it is
+deliberately small: **this repo is built so that everything that can
+change lives behind two ports.**
 
 - MHS announced 2026-08-27 as a research preview; open source planned, no
   date (Anthropic, Reuters, CNBC — full source table in
   [MHS-SPEC-WATCH.md](MHS-SPEC-WATCH.md)).
 - As of that date there is **no public spec, SDK, schema, or conformance
   suite** — everything here runs against the *announced shape* plus
-  clearly-tagged assumptions (A-1..A-10 in SPEC-WATCH).
+  clearly-tagged assumptions (A-1..A-18 in SPEC-WATCH).
 
 ## The mental model
 
@@ -19,12 +20,13 @@ that can change lives behind two ports.**
         quilt cells/effects                    other agents / fleets
                 │                                       │
      ┌──────────▼──────────┐              ┌─────────────▼─────────────┐
-     │ QuiltMhsAdapter     │              │  any MHS client           │
-     │ (controller side)   │              │  (Claude, another quilt)  │
+     │ QuiltMhsAdapter     │              │  MCP client · CLI ·       │
+     │ (controller side)   │              │  wire client · Python     │
      └──────────┬──────────┘              └─────────────┬─────────────┘
                 │  MhsClient trait (PORT 1)             │
      ┌──────────▼───────────────────────────────────────▼─────────────┐
-     │  transport: MockMHS today · real SDK / MCP / CLI tomorrow       │
+     │  transports: MockMHS · devices from JSON · WireClient ·        │
+     │  QuiltDeviceProfile · FederationLink · AuditLog · the real SDK │
      └──────────┬───────────────────────────────────────┬─────────────┘
                 │                                       │
      ┌──────────▼──────────┐              ┌─────────────▼─────────────┐
@@ -38,12 +40,54 @@ that can change lives behind two ports.**
 
 - **PORT 1 — `MhsClient`** (`crates/quilt-mhs/src/mhs/client.rs`): what the
   quilt controller needs from any MHS-shaped system: discover, manifest,
-  read, write, run_program, abort (+ grant/poll defaults).
+  read, write, run_program, abort, plus provided methods a transport
+  overrides when it can (grants, poll, preflight; and `disturb`, which
+  simulators implement and real hardware never).
 - **PORT 2 — `QuiltDeviceProfile`** (`crates/quilt-mhs/src/device/mod.rs`):
   a quilt runtime *served as* an MHS device. It implements PORT 1 over
   itself, so an adapter can drive it with zero plumbing (intra-quilt), and
   `FederationLink` (`device/federation.rs`) is the transport handle between
   two runtimes (inter-quilt).
+
+## The wire protocol as the universal port
+
+Not every MHS implementation is a Rust crate, and the real SDK almost
+certainly will not be. The wire protocol (`quilt_mhs::mhs::wire`,
+assumption A-16) is how an implementation in any language becomes a
+transport without writing Rust: **serve the protocol, and `WireClient`
+on the Rust side is your `MhsClient`.**
+
+- **The protocol** is newline-delimited JSON over any pair of byte streams
+  — stdin and stdout of a subprocess, a socket, a serial line. One request
+  object per line (`{"id", "method", "params"}`), one response line per
+  request (`{"id", "ok", "result" | "error"}`). Ten methods, the same verbs
+  as the trait: `discover`, `manifest`, `read`, `write`, `run_program`,
+  `abort`, `hold_grant`, `release_grant`, `poll`, and `disturb` (only on
+  a server started with fault injection allowed). Values are plain JSON
+  scalars and doubles cross exactly. The normative text — every method,
+  every parameter, every error, worked example lines that the test suite
+  feeds to the server — is the module doc of `mhs::wire`
+  (`crates/quilt-mhs/src/mhs/wire.rs`).
+- **A non-Rust implementation serves it.** A Python instrument driver
+  reads a request line, calls its SDK, writes a response line;
+  `examples/python/mhs.py` is a complete reference client in pure-stdlib
+  Python, and its `Mhs` class is small enough to read in a minute and
+  translate into any language. Serve `disturb` only from a simulator; a
+  server facing real hardware answers it `forbidden`.
+- **Rust reaches it with `WireClient::new(reader, writer)`**, which
+  implements `MhsClient`; the CLI does the same with `--wire <command>…`,
+  and the MCP server can serve a wire client like any other transport.
+- **It adds no behaviour of its own.** A call through the wire returns
+  exactly what the wrapped client returns, error variant and payload
+  included; `tests/wire.rs` proves it by running the conformance suite
+  both ways and comparing the reports character for character.
+- **One known gap:** the wire has no `preflight` method, so a preflight
+  asked over it is answered from the manifest (the trait's default), not
+  by the far device's real envelope. Everything else crosses.
+
+The day the official SDK is Python- or C-carried, the shortest honest
+port may be a script that serves this protocol over the SDK, with the
+Rust side unchanged.
 
 ## The 5+1 opcode mapping (why each row is what it is)
 
@@ -82,7 +126,8 @@ against *any* implementation (the module's doc comment is the source of
 truth for the list):
 
 - C1 discovery returns devices
-- C2 manifest declares channels + enforced limits
+- C2 manifest declares channels + enforced limits, and every manifest
+  served passes `validate()`
 - C3 write returns a sample
 - C4 read reflects the written value
 - C5 **out-of-limit write is rejected AND state is unchanged** (the check
@@ -91,7 +136,8 @@ truth for the list):
 - C6 reads are pure/repeatable
 - C7 chained program (code file) completes
 - C8 (assumption A-6) abort latches against further writes
-- C9 (assumption A-9) abort parks writable channels at the range floor
+- C9 (assumption A-9) abort parks every ranged writable channel at its
+  park value (zero inside a symmetric range, else the range floor)
 - C10 a program with a bad step does not complete
 - C11 writing a second device leaves the first untouched
 - C12 the receipt reports exactly the steps that ran
@@ -110,8 +156,29 @@ it as **skipped** with the reason; a skip is never a pass, and
 tests, many substrates) applied at the machine boundary.
 
 **Your port is done when:** `run_conformance(&mut YourClient)` passes core
-checks, and `tests/laws.rs` passes unchanged (the laws must not depend on
-the transport).
+checks, `tests/laws.rs` passes unchanged (the laws must not depend on the
+transport), and — if your transport is a wrapper around another one — the
+differential proof below holds.
+
+## The differential proof: direct, wire, MCP
+
+Three surfaces wrap a transport without adding behaviour of their own: the
+wire protocol, the MCP server and the audit log. Each one is held to that
+claim by the same kind of test: run the conformance suite through the
+wrapper, run it against the mock directly, and assert that the two
+reports are identical, check for check and detail for detail.
+
+- `tests/wire.rs::conformance_over_the_wire_is_identical_to_direct`
+- `tests/mcp.rs::conformance_over_mcp_is_identical_to_direct` and
+  `conformance_over_a_stdio_pipe_is_identical_to_direct`
+- `tests/audit.rs::conformance_through_the_log_is_identical_to_conformance_around_it`
+
+If you add another wrapper around `MhsClient` — a logging proxy, a retry
+layer that must never retry a safety refusal, a cache — add the same test
+for it ([CONTRIBUTING.md](CONTRIBUTING.md), house rule 2). On diff day,
+after the new transport exists, run these three proofs against it too: the
+report of the official SDK reached directly, over the wire and over MCP
+must be the same report.
 
 ## Swapping the transport when the real SDK lands
 
@@ -122,34 +189,45 @@ manifest/command/sample types — reconciliation happens in `types.rs`
 (newtype wrappers around SDK types) plus a `gen-schemas` diff. Plan for
 both files changing and nothing else.
 
-1. Add the official SDK as an optional dependency (feature `mhs-official`).
+1. Add the official SDK as an optional dependency (feature `mhs-official`),
+   or — if the SDK is not Rust — serve the wire protocol over it from a
+   process in its own language (above) and reach it with `WireClient`.
 2. Write ONE file: `struct OfficialSdkClient { ... }` implementing
    `MhsClient` by delegating to the SDK. Map any vocabulary differences
-   here and only here (A-1..A-10 in MHS-SPEC-WATCH.md name every spot).
+   here and only here (A-1..A-18 in MHS-SPEC-WATCH.md name every spot).
 3. `cargo test --test conformance` — run the suite against your client:
    ```rust
    let results = quilt_mhs::mhs::conformance::run_conformance(&mut OfficialSdkClient::new());
    assert!(quilt_mhs::mhs::conformance::core_passes(&results));
    ```
-4. `cargo run --bin gen-schemas` — diff `schemas/` against the official
+4. Re-run the three differential proofs (direct / wire / MCP) against the
+   new transport, as above; a wrapper that changes one detail string is a
+   wrapper with behaviour of its own.
+5. `cargo run --bin gen-schemas` — diff `schemas/` against the official
    schema; reconcile `mhs/types.rs` field names, regenerate.
-5. Run `tests/laws.rs` + `tests/federation.rs`. If the laws pass, quilt's
+6. Run `tests/laws.rs` + `tests/federation.rs`. If the laws pass, quilt's
    controller stack works unchanged.
-6. Update `MHS-SPEC-WATCH.md` (diff-day procedure is written there).
+7. Update `MHS-SPEC-WATCH.md` (diff-day procedure is written there).
 
 If the official SDK is MCP-carried (one of the three announced mechanisms:
 MCP, CLI, code files), the same steps apply — your `MhsClient` impl speaks
-MCP tool-calls instead of SDK calls. The adapter never knows.
+MCP tool-calls instead of SDK calls (`quilt_mhs::mcp::McpClient` over a
+`StdioTransport` is one way to do it). The adapter never knows.
 
 ## Porting to OTHER MHS-shaped systems (not Anthropic's)
 
-Same story, smaller stakes. Implement `MhsClient` over your system's API
-(conformance suite green ⇒ you're compatible with everything above the
-port), or implement the device side (`QuiltDeviceProfile`'s surface:
-define/set/get/tick on a `SheetRuntime` + `build_manifest`) to *expose* your system as an
+Same story, smaller stakes. Implement `MhsClient` over your system's API —
+in Rust, or in its own language behind the wire protocol (conformance
+suite green ⇒ you're compatible with everything above the port) — or
+implement the device side (`QuiltDeviceProfile`'s surface: define/set/get/
+tick on a `SheetRuntime` + `build_manifest`) to *expose* your system as an
 MHS-addressable substrate. Intra-quilt (sheets driving sheets through the
 enforced seam) and inter-quilt (two runtimes federation-testing each other)
 come along for free — `tests/federation.rs` is the executable spec.
+
+A simulated instrument needs neither: a JSON device file loaded by
+`mhs::file::load_device` is a transport the moment it validates
+([docs/device-cookbook.md](docs/device-cookbook.md)).
 
 ## Known limitations (called out, not hidden)
 
@@ -166,18 +244,25 @@ come along for free — `tests/federation.rs` is the executable spec.
 - **Grants are multi-holder by design**: several cells may share one
   interlock; each FORGET releases its holder independently; the last
   holder out parks the device (`tests/laws.rs::grants_are_multi_holder_and_visible`).
+- **The wire has no `preflight` method.** A preflight over the wire is
+  answered from the manifest; only a transport called in memory can answer
+  from its real envelope.
 
 ## Operator notes: when a device aborts
 
-- A rejected program step aborts every device the program touched and
+- A rejected program step aborts every device the program had touched and
   returns a `ProgramReceipt { accepted_steps, abort_reason }` — partial
   application is reported, never hidden.
-- Post-abort, writes are refused (`MhsError::Aborted`) until an operator
-  clears the latch (`MockMHS::clear_abort` /
-  `QuiltDeviceProfile::clear_abort`). Agents do not unlatch their own
-  aborts — that is the point.
-- Abort parks ranged writable channels at the contract floor (A-9);
-  conformance C9 checks this.
+- Post-abort, writes and grants are refused (`MhsError::Aborted`) until an
+  operator clears the latch (`Lab::clear_abort` /
+  `QuiltDeviceProfile::clear_abort`; `MockMHS` is a `Lab`). Agents do not
+  unlatch their own aborts — that is the point, and no CLI command or MCP
+  tool does it either.
+- Abort parks ranged writable channels at their park value (A-9): zero
+  when the range contains zero, otherwise the range floor. Conformance C9
+  checks this. Clearing the latch does not un-park them.
+- An abort drops every grant on the device (A-13); interlocks are
+  re-earned after the clear, never inherited through it.
 
 ## Regulatory note (EU)
 

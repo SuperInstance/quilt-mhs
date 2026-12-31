@@ -8,17 +8,28 @@ rust-version = "1.85"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description.workspace = true
-keywords.workspace = true
-categories.workspace = true
-readme.workspace = true
+description = "Command-line interface for quilt-mhs: read and write MHS channels, run code files and scenarios, check a transport against the conformance suite, and serve one over stdio (wire protocol or MCP)."
+keywords = ["mhs", "cli", "lab-automation", "robotics", "quilt"]
+# Valid crates.io slugs only (crates.io has `science` without sub-categories).
+categories = ["command-line-utilities", "hardware-support", "science", "simulation"]
+# The CLI's own readme (this directory), not the repository's.
+readme = "README.md"
+documentation = "https://docs.rs/quilt-mhs-cli"
+# `tests/cli.rs` drives the binary against files under the repository's
+# `examples/` directory, which is not in the package; the test stays here.
+exclude = ["tests/"]
 
 [[bin]]
 name = "quilt-mhs"
 path = "src/main.rs"
 
 [dependencies]
-quilt-mhs = { path = "../quilt-mhs", features = ["audit"] }
+# Both keys matter. In the repository, `path` builds the CLI against the
+# library next to it. In the published crate cargo drops `path` and keeps
+# `version`, so the CLI depends on the library as published: keep `version`
+# equal to the library's version and publish the library first
+# (docs/RELEASING.md).
+quilt-mhs = { path = "../quilt-mhs", version = "0.2.0", features = ["audit"] }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

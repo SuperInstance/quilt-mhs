@@ -526,13 +526,16 @@ impl Tool {
                  the device."
             }
             Tool::Preflight => {
-                "Ask whether the device would accept a value on a channel, answered from \
-                 the manifest without touching the device, its clock or any grant. Return \
-                 {accepted, violations, requires_grant}: accepted is false when anything \
-                 in the envelope refuses the value, violations lists every reason in the \
-                 order the device checks them, and requires_grant is true when the \
-                 channel is destructive and so needs a grant held through mhs_grant. It \
-                 is a prediction, not a permission: mhs_write enforces the envelope \
+                "Ask whether the device would accept a value on a channel, without  \
+                 writing it. The transport answers with its own check: a simulated lab  \
+                 runs its real envelope (so a latched device answers aborted and a  \
+                 rate-limited channel reports the rate window), while a transport that  \
+                 only publishes a manifest answers from that. Return {accepted,  \
+                 violations, requires_grant}: accepted is false when anything in the  \
+                 envelope refuses the value, violations lists the reason(s) in the  \
+                 order the device checks them, and requires_grant is true when the  \
+                 channel is destructive and so needs a grant held through mhs_grant. It  \
+                 is a prediction, not a permission: mhs_write enforces the envelope  \
                  again, and the device's answer is the one that counts."
             }
             Tool::Poll => {

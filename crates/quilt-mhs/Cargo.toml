@@ -11,6 +11,29 @@ keywords.workspace = true
 categories.workspace = true
 readme.workspace = true
 documentation.workspace = true
+# What the published crate contains: the library sources and the runnable
+# Rust examples, and nothing else.
+#
+# - `Cargo.toml`, the lock file, `README.md` (the `readme` at the repository
+#   root) are always included by cargo; `LICENSE` is the copy in this
+#   directory (listed in `include`).
+# - `tests/` stays in the repository: the integration tests read
+#   `../../examples` and `../../schemas`, which are not in the package, so
+#   they cannot run from a downloaded crate.
+# - `src/bin/` stays too: `gen-schemas` regenerates this repository's
+#   `schemas/` directory (a path relative to the manifest). It is a
+#   maintenance tool, and cargo drops the `[[bin]]` target from the package
+#   when its file is not included.
+#
+# Every other file under `src/` ships, so a new module is packaged by
+# construction. Review `cargo package -p quilt-mhs --allow-dirty --list`
+# before every release (docs/RELEASING.md).
+include = ["/src", "!/src/bin/", "/examples", "/LICENSE"]
+
+[package.metadata.docs.rs]
+# docs.rs builds with every feature, so `quilt_mhs::audit` (feature `audit`)
+# is documented instead of silently absent.
+all-features = true
 
 [dependencies]
 serde = { workspace = true }

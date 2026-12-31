@@ -6,7 +6,7 @@
 //! behaviour, reasoned from the module docs and plain engineering sense.
 //! Unprefixed tests pin behaviour that is correct today — they are the
 //! evidence that the contract holds. Tests prefixed `x_` assert the correct
-//! behaviour and currently FAIL: each is a defect, and its assertion message
+//! behaviour; every defect they found is fixed and pinned here. Each assertion message
 //! names the hazard. None has been weakened to go green.
 //!
 //! Sections: 1 wire server, 2 `serve`, 3 wire client, 4 error fidelity,

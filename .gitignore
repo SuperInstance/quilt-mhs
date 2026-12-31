@@ -1,1 +1,3 @@
 target/
+# Release bundles and patches (scripts/make-bundle.sh).
+dist/

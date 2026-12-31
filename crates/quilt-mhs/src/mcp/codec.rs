@@ -3,10 +3,12 @@
 //! MCP hands a tool's result to the model as content — here one text block
 //! — so a Rust result has to become a string. The text is the result's JSON,
 //! compact, with one rule that differs from serde's derived form: an
-//! [`MhsValue`] is a plain scalar (`65.0`, `"open"`, `true`, `null`), exactly
-//! as it is on the wire ([`crate::mhs::wire`]), never the tagged
-//! `{"Float": 65.0}`. [`SampleJson`] is a sample in that spelling; a result
-//! of any other type has no value in it and is serialized as it is.
+//! [`MhsValue`](crate::mhs::types::MhsValue) is a plain scalar (`65.0`,
+//! `"open"`, `true`, `null`), exactly as it is on the wire
+//! ([`crate::mhs::wire`]), never the tagged `{"Float": 65.0}`. A sample in
+//! that spelling is [`SampleJson`] — the wire's own type, re-exported here
+//! so that the two surfaces cannot drift apart; a result of any other type
+//! has no value in it and is serialized as it is.
 //!
 //! A device error is not a JSON-RPC error: it is a tool result with
 //! `isError: true` whose text is the JSON of a [`ToolError`] —
@@ -19,68 +21,14 @@
 //! rebuilds the error from the two members instead, which is what lets a
 //! Rust client over MCP see the error the device produced.
 
-use crate::mhs::types::{MhsError, MhsValue, Sample};
+use crate::mhs::types::MhsError;
 use crate::mhs::wire::WireErrorKind;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-/// Serde plumbing for the one member MCP encodes differently from the
-/// derived form: an [`MhsValue`] as a plain JSON scalar.
-mod natural {
-    use super::{MhsValue, Value};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer>(value: &MhsValue, serializer: S) -> Result<S::Ok, S::Error> {
-        value.to_json().serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<MhsValue, D::Error> {
-        let json = Value::deserialize(deserializer)?;
-        MhsValue::from_json(json).map_err(serde::de::Error::custom)
-    }
-}
-
-/// A [`Sample`] as MCP carries it: the same members, declared in the same
-/// order, with `value` as a scalar instead of serde's tagged form. A mirror
-/// rather than a wrapper for the same reason as on the wire — serde has no
-/// way to encode one member of a type differently while keeping the rest
-/// derived — and held to the type by `tests/mcp.rs`, which sends a sample
-/// whose members all differ through the server and checks that every one
-/// of them survives.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SampleJson {
-    /// The device the sample came from.
-    pub device: String,
-    /// The channel that was read or written.
-    pub channel: String,
-    /// The channel's value, as a plain scalar.
-    #[serde(with = "natural")]
-    pub value: MhsValue,
-    /// The device clock at the read or write, in seconds.
-    pub t: f64,
-}
-
-impl From<&Sample> for SampleJson {
-    fn from(sample: &Sample) -> Self {
-        SampleJson {
-            device: sample.device.clone(),
-            channel: sample.channel.clone(),
-            value: sample.value.clone(),
-            t: sample.t,
-        }
-    }
-}
-
-impl From<SampleJson> for Sample {
-    fn from(json: SampleJson) -> Self {
-        Sample {
-            device: json.device,
-            channel: json.channel,
-            value: json.value,
-            t: json.t,
-        }
-    }
-}
+/// A sample as MCP carries it: the wire's [`SampleJson`]
+/// (`crate::mhs::wire`), re-exported so that the two surfaces share one
+/// spelling and cannot drift apart.
+pub use crate::mhs::wire::SampleJson;
 
 /// The error a tool result with `isError: true` carries, as JSON:
 /// `{"kind": "<snake_case>", "message": "<Display>"}`.

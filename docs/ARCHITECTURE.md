@@ -7,18 +7,19 @@ is the roadmap for everything marked *planned*.
 
 ## The picture
 
-Solid boxes and edges ship today. Dashed boxes and edges are **planned
-for 0.2** and do not exist in the code yet.
+Every box and edge below ships on this branch. (The same diagram is
+embedded in the repository's `README.md`; keep the two in sync.)
 
 ```mermaid
 flowchart TB
     Q["QuiltMhsAdapter<br/>(controller side)<br/>BIND · LINK · EFFECT · VIEW · TICK<br/>+ FORGET"]
-    PORT1(["PORT 1 — MhsClient trait<br/>discover · manifest · read · write<br/>run_program · abort<br/>+ hold_grant / release_grant / poll defaults"])
+    PORT1(["PORT 1 — MhsClient trait<br/>discover · manifest · read · write<br/>run_program · abort<br/>+ hold_grant / release_grant / poll / disturb / preflight defaults"])
     PORT2["PORT 2 — QuiltDeviceProfile<br/>(substrate side)<br/>sheet cells become channels<br/>cell contracts become the envelope"]
     FL["FederationLink / FederationPair<br/>two quilt runtimes driving each other<br/>(in-process)"]
     M["MockMHS<br/>six in-memory lab devices<br/>the reference envelope"]
-    W["WireClient / serve<br/>mhs::wire<br/>newline-delimited JSON"]
-    SD["SimDevice · DeviceBuilder · load_device<br/>mhs::sim · mhs::file"]
+    W["WireClient / WireServer<br/>mhs::wire<br/>newline-delimited JSON"]
+    SD["SimDevice · Lab · load_device<br/>mhs::sim · mhs::file"]
+    AUD["AuditLog<br/>quilt_mhs::audit (feature: audit)"]
     MCP["MCP server<br/>JSON-RPC 2.0 over stdio"]
     CLI["quilt-mhs CLI"]
     CONF["mhs::conformance<br/>C1..C17, run against any MhsClient"]
@@ -28,27 +29,23 @@ flowchart TB
     PORT2 -->|implements, over itself| PORT1
     FL -->|implements| PORT1
     FL -->|holds a share of| PORT2
+    W -->|implements| PORT1
+    SD -->|implements| PORT1
     CONF -->|probes every implementation| PORT1
-
-    W -.->|implements| PORT1
-    SD -.->|implements| PORT1
-    MCP -.->|serves any| PORT1
-    CLI -.->|selects a| PORT1
-    CONF -.->|byte-identical, direct vs over the wire| W
-
-    classDef shipped fill:#e6f2e6,stroke:#2f6f2f,color:#111111;
-    classDef planned fill:#fff6e0,stroke:#b36b00,stroke-dasharray:6 4,color:#111111;
-    class Q,PORT1,PORT2,FL,M,CONF shipped;
-    class W,SD,MCP,CLI planned;
+    AUD -->|wraps any| PORT1
+    MCP -->|serves any| PORT1
+    CLI -->|selects a| PORT1
 ```
 
 Three things to notice:
 
 - **Everything that can vary sits behind one trait.** The controller
   (`QuiltMhsAdapter`) knows only `MhsClient` and the types in
-  `mhs::types`. `MockMHS`, `QuiltDeviceProfile` and `FederationLink` are
-  three implementations of that one trait; the wire, simulator and file
-  devices will be three more.
+  `mhs::types`. `MockMHS` (a `Lab`), `QuiltDeviceProfile` and
+  `FederationLink` are three implementations of that one trait;
+  `WireClient` and `SimDevice`/`Lab` (with devices loaded from JSON by
+  `load_device`) are two more, and `AuditLog`, the MCP server and the CLI
+  are wrappers around and consumers of any of them.
 - **PORT 2 is PORT 1 turned around.** A `QuiltDeviceProfile` *serves* a
   quilt sheet as an MHS device and, at the same time, *implements*
   `MhsClient` over itself. That is what makes the intra-quilt loop free:
@@ -68,8 +65,9 @@ on different days.
 **The behavioral seam is `MhsClient`** (`crates/quilt-mhs/src/mhs/client.rs`).
 It is what the quilt controller needs from *any* MHS-shaped system:
 discover devices, fetch a manifest, read, write, run a program, abort —
-six required methods — plus three defaults a simple transport may leave
-unsupported (`hold_grant`, `release_grant`, `poll`). It is deliberately
+six required methods — plus five provided methods a simple transport may
+leave at their defaults (`hold_grant`, `release_grant`, `poll`, `disturb`,
+`preflight`). It is deliberately
 synchronous: the quilt core is sync and asynchrony happens at the
 boundary. A new transport is one new `impl MhsClient` and nothing else in
 the crate changes. The conformance suite is how you know the new
@@ -96,7 +94,7 @@ vocabulary: it *produces* a manifest rather than consuming one.
 
 Every write crossing `MhsClient::write` is checked **by the device**, never
 by the agent and never by the adapter. The reference implementation is
-`SimDevice::enforce` (`mhs/mock.rs`); `QuiltDeviceProfile::write` follows
+`SimDevice::enforce` (`mhs/sim.rs`); `QuiltDeviceProfile::write` follows
 the same order, with the two deviations noted at the end of this section.
 The checks run in a fixed sequence and the first failure wins:
 
@@ -141,8 +139,9 @@ program (`run_program`) the guarantee is per step, not per program: steps
 that were already accepted stay applied and the receipt reports how many
 (`accepted_steps`, `completed: false`). What happens next is the
 transport's abort policy (assumption A-5): `MockMHS` latches every device
-named in the program, and `FederationLink` latches the device whose step
-was rejected.
+the program had touched — the devices of the steps that ran, including
+the one whose step was refused; a later step's device is left alone — and
+`FederationLink` latches the device whose step was rejected.
 
 **The substrate side matches the mock.** `QuiltDeviceProfile::write`
 applies the steps above in the same order (the contract range is checked
@@ -186,8 +185,8 @@ Where a channel's kind comes from:
 
 ## What runs today, what is planned
 
-Everything in the first list runs with no hardware, no SDK and no network,
-from Rust. Everything in the second is planned.
+Everything in the first list runs with no hardware, no SDK and no network.
+The second list is what the plan still has open.
 
 **Ships on this branch**
 
@@ -197,41 +196,44 @@ from Rust. Everything in the second is planned.
 - `MockMHS`: six devices (`mock-arm-01`, `mock-thermal-01`,
   `mock-incubator-01`, `mock-microscope-01`, `mock-plate-handler-01`,
   `mock-laser-01`) with first-order lag dynamics, the envelope in the
-  order above, an append-only journal, an abort latch and park-at-floor
-  teardown (A-6, A-9), and a clock that refuses non-finite ticks.
+  order above, an append-only journal, an abort latch and park-value
+  teardown (A-6, A-9), and a clock that refuses non-finite ticks. It is
+  a `Lab` (`mhs::sim`), the reusable simulator; devices can also be
+  loaded from JSON (`mhs::file`).
 - `QuiltDeviceProfile` + `SheetRuntime`: a quilt sheet served as an MHS
   device (the demo sheet is a small boat controller), with kind safety,
   interlocks and abort. `FederationLink` / `FederationPair`: two sheets
   driving each other in-process.
+- `mhs::wire`: the wire protocol, newline-delimited JSON over any
+  `Read`/`Write` (`WireClient`, `WireServer`), so any language can be a
+  transport or drive one (A-16).
+- `mhs::scenario`: typed step files with expectations; the eight files in
+  `examples/` run and pass.
+- The `quilt-mhs` CLI (`crates/quilt-mhs-cli`) and the MCP server
+  (`quilt_mhs::mcp`, A-17) over stdio, both built over `MhsClient` and
+  adding no behaviour of their own; `MhsClient::preflight` (A-18); the
+  hash-chained `AuditLog` (feature `audit`); operator-side fault
+  injection (`disturb`, A-15), never exposed to an agent.
 - `mhs::conformance`: the porting contract, identified on this branch as
   C1..C17. `MockMHS` and `QuiltDeviceProfile` pass it; a transport that
   clamps instead of rejecting fails C5. The module is the source of
   truth for which checks exist, which are assumption-tagged, and which
-  may be skipped with a reason.
+  may be skipped with a reason. The report is identical direct, over the
+  wire, over MCP and through the audit log.
 - Generated, drift-checked JSON schemas under `schemas/`.
-- CI: rustfmt, clippy `-D warnings`, tests on stable and on the MSRV
-  (1.75), strict rustdoc. `#![forbid(unsafe_code)]`. Dependencies:
-  `serde`, `serde_json`, `schemars`.
+- CI: rustfmt, clippy with warnings denied, tests on stable and the
+  library on the MSRV (1.75; the CLI needs 1.85 because of `clap`),
+  strict rustdoc. `#![forbid(unsafe_code)]`. Dependencies: `serde`,
+  `serde_json`, `schemars`, `sha2` (behind `audit`); the CLI adds `clap`.
 
-**Planned for 0.2 — see [docs/RUNNABLE-LAB-PLAN.md](RUNNABLE-LAB-PLAN.md)**
+**Still planned — see [docs/RUNNABLE-LAB-PLAN.md](RUNNABLE-LAB-PLAN.md)**
 
-- *Round 1, landing on this release*: manifest validation
-  (`DeviceManifest::validate`), the real C10/C11/C12 plus C14–C17, a
-  fault-injection test suite, API hygiene (`#![deny(missing_docs)]`,
-  `#[non_exhaustive]` `MhsError`, `MhsValue::from_json`/`to_json`).
-  Check the code and CHANGELOG.md for what has landed; nothing in the
-  later rounds has.
-- *Round 2*: a wire protocol (`mhs::wire`, newline-delimited JSON over
-  any `Read`/`Write`, so any language can be a transport), a reusable
-  `SimDevice` with `DeviceBuilder` and `load_device` (`mhs::sim`,
-  `mhs::file`), and a scenario runner (`mhs::scenario`).
-- *Round 3*: the `quilt-mhs` CLI, an MCP server over stdio,
-  `MhsClient::preflight`, and a hash-chained audit log.
-- *Round 4*: examples for every surface, README rewrite,
-  `docs/AGENT-GUIDE.md`, `docs/DEVICE-COOKBOOK.md`.
-
-Until Round 3 lands there is no way to operate a device from outside
-Rust, and `MockMHS` is the only transport.
+- Round 4's remainder: a telemetry `History`. (There is no
+  `DeviceBuilder` type; a device is built with `SimDevice::new(..)
+  .with_lag(..)`, and the Rust examples for every surface are in
+  `crates/quilt-mhs/examples/`.)
+- The real MHS transport, the day the specification ships
+  ([PORTING.md](../PORTING.md)).
 
 ## Reading the code
 
@@ -239,8 +241,15 @@ Rust, and `MockMHS` is the only transport.
 |---|---|
 | `crates/quilt-mhs/src/lib.rs` | Crate root: `#![forbid(unsafe_code)]`, module tree, the few re-exports (`QuiltMhsAdapter`, `QuiltDeviceProfile`, `SheetRuntime`, `MhsClient`, `MockMHS`). |
 | `src/mhs/types.rs` | The vocabulary seam. `MhsValue`, `ChannelKind`, `Channel`, `SafetyEnvelope`, `DeviceManifest`, `Sample`, `Command`, `ProgramReceipt`, `AbortReceipt`, `MhsError`. |
-| `src/mhs/client.rs` | PORT 1. The `MhsClient` trait: six required methods, three defaults. |
-| `src/mhs/mock.rs` | `MockMHS` and the six-device lab. `SimDevice::enforce` is the reference envelope check; `tick` is the control-loop step; `journal` makes purity and monotonicity observable. `clear_abort` is operator-side, off the trait on purpose. |
+| `src/mhs/client.rs` | PORT 1. The `MhsClient` trait: six required methods, five provided. |
+| `src/mhs/sim.rs` | `SimDevice` (validated manifest, state, lag, `enforce` — the reference envelope check — `park`) and `Lab` (devices, grants, clock, journal; `tick` is the control-loop step, `clear_abort` and `disturb` are operator-side, off the trait on purpose). |
+| `src/mhs/mock.rs` | The six mock devices' manifest and state constructors, and `Lab::new()` — `MockMHS` — which assembles them. |
+| `src/mhs/file.rs` | `DeviceSpec`, `parse_device`, `load_device`, `load_lab`: devices from JSON, validated before anything is served. |
+| `src/mhs/wire.rs` | The wire protocol: `WireServer`, `WireClient`, `WireError`. |
+| `src/mhs/scenario.rs` | The scenario file format (`Scenario`, `Step`, `Expect`) and the runner (`run`, `run_file`). |
+| `src/mcp/` | The MCP server (`McpServer`), its ten tools (`tools`), and `McpClient` over a `StdioTransport`. |
+| `src/audit/mod.rs` | `AuditLog`: the SHA-256 hash chain, `verify`, `verify_against`, `to_jsonl` / `from_jsonl`. |
+| `crates/quilt-mhs-cli/` | The `quilt-mhs` binary: `cli.rs` (the command surface), `transport.rs` (the transport flags), `program.rs` (code files), `main.rs`. |
 | `src/mhs/conformance.rs` | `run_conformance`, `core_passes`, `CheckResult`. The contract every transport must pass. |
 | `src/controller/mod.rs` | `QuiltMhsAdapter`: cells, links, hands, device bindings, interlock grants, FORGET teardown, the opcode journal. |
 | `src/device/mod.rs` | PORT 2. `SheetCell`, `SheetCellKind`, `SheetRuntime`, `QuiltDeviceProfile` and its `MhsClient` impl. |
@@ -249,5 +258,10 @@ Rust, and `MockMHS` is the only transport.
 | `tests/laws.rs` | The 5+1+1 laws through the adapter over `MockMHS`. |
 | `tests/conformance.rs` | `MockMHS` and `QuiltDeviceProfile` pass the suite; a clamping transport fails C5. |
 | `tests/devices.rs`, `tests/federation.rs` | Per-device manifests and dynamics; the envelope order, kind safety and non-finite tick refusal; inter-quilt operation end to end. |
-| `tests/schemas.rs`, `schemas/`, `examples/` | Schema drift, round-trips and the `examples/*.json` contracts; the generated JSON schemas; the JSON examples. The scenario files are vocabulary only until the scenario runner lands (Round 2). |
+| `tests/schemas.rs`, `schemas/`, `examples/` | Schema drift, round-trips and the `examples/*.json` files; the generated JSON schemas; the eight runnable scenarios, two JSON devices and the Python reference client. |
+| `tests/sim.rs`, `tests/file_device.rs`, `tests/scenarios.rs` | The simulator's refusals and dynamics; JSON device files and every way a file can be wrong; the eight examples run to their last step. |
+| `tests/wire.rs`, `tests/mcp.rs`, `tests/audit.rs` | The wire protocol, MCP and the audit log, each proven three ways: differentially (the conformance report is identical to the direct one), by error round trip, and by abuse. |
+| `tests/fault_injection.rs`, `tests/preflight.rs` | `disturb` through the trait; what preflight sees and that it touches nothing. |
+| `tests/red_team.rs`, `tests/red_team_surfaces.rs`, `tests/red_team_agent.rs` | Adversarial probes through the public API only, against the core, the lab substrate and the agent-facing surfaces; the tests that found defects now pin the fixes. |
+| `crates/quilt-mhs/examples/` | A runnable Rust example per surface (`cargo run -p quilt-mhs --example <name>`); see its `README.md`. |
 | `tests/api_surface.rs` | The Round-1 API as a downstream crate sees it: manifest validation, `MhsValue` ↔ plain JSON, `MhsError` conversions and `Debug` output. |

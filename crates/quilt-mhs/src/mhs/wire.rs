@@ -25,7 +25,9 @@
 //!   <WireError>}`. A response is exactly one line and answers exactly one
 //!   request. The members of a result appear in the order the Rust type
 //!   declares them, so a result is byte-for-byte the crate's own JSON for
-//!   that type except where "Values" below says otherwise.
+//!   that type except where "Values" below says otherwise. A sample is
+//!   the one result with a type of its own, [`SampleJson`], because its
+//!   `value` is a plain scalar.
 //!
 //! A request whose `id` is `null` or absent is a **notification**: the
 //! server acts on it (the device state changes exactly as for a request)
@@ -52,10 +54,7 @@
 //! | `release_grant` | `{device, channel}` | `null` | idempotent |
 //! | `poll` | `{dt}` | the device clock | `dt` is a number, or a non-finite spelling (below) |
 //! | `disturb` | `{device, channel, value}` | a sample | operator-side fault injection; `forbidden` unless the server allows faults |
-//!
-//! A `preflight` method ("would this write be accepted?", answered from
-//! the manifest without touching the device) is planned for a later round
-//! and is not implemented: an unknown method is `method_not_found`.
+//! | `preflight` | `{device, channel, value}` | `{accepted, violations, requires_grant}` | dry-run; the server's transport answers with its own check (the real envelope on a simulator, the manifest elsewhere) |
 //!
 //! # Values
 //!
@@ -438,27 +437,88 @@ mod natural {
         let json = Value::deserialize(deserializer)?;
         MhsValue::from_json(json).map_err(serde::de::Error::custom)
     }
+
+    /// The JSON Schema of a value as every surface of this crate spells
+    /// it: a scalar — a number, a string, a boolean or null — and never an
+    /// array or an object, the two shapes [`MhsValue::from_json`] refuses.
+    pub fn schema(_: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
+        use schemars::schema::{InstanceType, SchemaObject, SingleOrVec, SubschemaValidation};
+        let scalar = |instance_type: InstanceType| {
+            schemars::schema::Schema::Object(SchemaObject {
+                instance_type: Some(SingleOrVec::Single(Box::new(instance_type))),
+                ..Default::default()
+            })
+        };
+        let scalars = [
+            InstanceType::Number,
+            InstanceType::String,
+            InstanceType::Boolean,
+            InstanceType::Null,
+        ]
+        .into_iter()
+        .map(scalar)
+        .collect();
+        schemars::schema::Schema::Object(SchemaObject {
+            subschemas: Some(Box::new(SubschemaValidation {
+                any_of: Some(scalars),
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+    }
 }
 
-/// A [`Sample`] as the wire carries it: the same members, declared in the
-/// same order, with `value` as a scalar instead of serde's tagged form.
+/// A [`Sample`] with its `value` as a plain JSON scalar — the one spelling
+/// of a sample that the JSON surfaces of this crate share, so that a
+/// sample reads the same on the wire ([`WireServer`], [`WireClient`]) and
+/// in an MCP tool result ([`crate::mcp`]):
+///
+/// ```json
+/// {"device":"mock-thermal-01","channel":"bath.setpoint","value":65.0,"t":10.0}
+/// ```
+///
+/// [`Sample`] itself serializes `value` in serde's externally tagged form
+/// (`{"Float": 65.0}`), which is right where a Rust type must rebuild the
+/// exact enum variant and wrong for anything a human or a model reads.
+/// This type has the same four members in the same order, with `value`
+/// written through [`MhsValue::to_json`] and read back through
+/// [`MhsValue::from_json`]; convert with the `From` impls in either
+/// direction.
 ///
 /// A mirror rather than a wrapper because serde has no way to encode one
 /// member of a type differently while keeping the rest derived. The
-/// mirror is held to the type by a test that compares their members, so
-/// a field added to `Sample` cannot be dropped from the wire unnoticed.
-#[derive(Serialize, Deserialize)]
-struct SampleWire {
-    device: DeviceId,
-    channel: String,
-    #[serde(with = "natural")]
-    value: MhsValue,
-    t: f64,
+/// mirror is held to [`Sample`] by a test that compares their members, so
+/// a field added to `Sample` cannot be dropped from this spelling
+/// unnoticed. The schema of `value` is written by hand (see
+/// `natural::schema`): it is the one member whose JSON shape differs from
+/// the declared Rust type's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SampleJson {
+    /// The device the sample came from (its `device_id`).
+    pub device: DeviceId,
+    /// The channel that was read or written.
+    pub channel: String,
+    /// The channel's value after the read or write, as a plain JSON
+    /// scalar: `65` is an [`MhsValue::Int`], `65.0` a
+    /// [`MhsValue::Float`], and a string, a boolean or `null` map to
+    /// themselves. An array or an object is not a value and is refused.
+    // `serialize_with` + `deserialize_with` rather than the equivalent
+    // `with = "natural"`: schemars 0.8 reads a serde `with` as the *type* to
+    // describe and would fail on the module. Spelled out, the derive is free
+    // to describe `value` with `natural::schema` below. Same codegen.
+    #[serde(
+        serialize_with = "natural::serialize",
+        deserialize_with = "natural::deserialize"
+    )]
+    #[schemars(schema_with = "natural::schema")]
+    pub value: MhsValue,
+    /// Device-local monotonic time of the read or write, in seconds.
+    pub t: f64,
 }
 
-impl From<&Sample> for SampleWire {
+impl From<&Sample> for SampleJson {
     fn from(sample: &Sample) -> Self {
-        SampleWire {
+        SampleJson {
             device: sample.device.clone(),
             channel: sample.channel.clone(),
             value: sample.value.clone(),
@@ -467,8 +527,8 @@ impl From<&Sample> for SampleWire {
     }
 }
 
-impl From<SampleWire> for Sample {
-    fn from(wire: SampleWire) -> Self {
+impl From<SampleJson> for Sample {
+    fn from(wire: SampleJson) -> Self {
         Sample {
             device: wire.device,
             channel: wire.channel,
@@ -479,7 +539,7 @@ impl From<SampleWire> for Sample {
 }
 
 /// A [`Command`] as the wire carries it, borrowed from the caller's
-/// command. See [`SampleWire`] for why this is a mirror.
+/// command. See [`SampleJson`] for why this is a mirror.
 #[derive(Serialize)]
 struct CommandWire<'a> {
     device: &'a str,
@@ -673,9 +733,10 @@ enum Outcome {
     Clock(f64),
     Devices(Vec<DeviceId>),
     Manifest(DeviceManifest),
-    Sample(SampleWire),
+    Sample(SampleJson),
     Program(ProgramReceipt),
     Abort(AbortReceipt),
+    Preflight(PreflightReport),
 }
 
 /// A response as the wire carries it: `id`, `ok`, and either `result` or
@@ -854,7 +915,7 @@ fn dispatch<C: MhsClient + ?Sized>(
         "read" => {
             only(params, &["device", "channel"])?;
             let (device, channel) = target(params)?;
-            Ok(Outcome::Sample(SampleWire::from(
+            Ok(Outcome::Sample(SampleJson::from(
                 &client.read(&device, &channel)?,
             )))
         }
@@ -862,7 +923,7 @@ fn dispatch<C: MhsClient + ?Sized>(
             only(params, &["device", "channel", "value"])?;
             let (device, channel) = target(params)?;
             let value = value_param(params, "value")?;
-            Ok(Outcome::Sample(SampleWire::from(
+            Ok(Outcome::Sample(SampleJson::from(
                 &client.write(&device, &channel, value)?,
             )))
         }
@@ -897,6 +958,14 @@ fn dispatch<C: MhsClient + ?Sized>(
             // fault rather than a time.
             Ok(Outcome::Clock(client.poll(dt)?))
         }
+        "preflight" => {
+            only(params, &["device", "channel", "value"])?;
+            let (device, channel) = target(params)?;
+            let value = value_param(params, "value")?;
+            Ok(Outcome::Preflight(
+                client.preflight(&device, &channel, value)?,
+            ))
+        }
         "disturb" => {
             // Policy before shape: the answer does not depend on the
             // parameters, and a caller told `forbidden` stops trying.
@@ -909,7 +978,7 @@ fn dispatch<C: MhsClient + ?Sized>(
             only(params, &["device", "channel", "value"])?;
             let (device, channel) = target(params)?;
             let value = value_param(params, "value")?;
-            Ok(Outcome::Sample(SampleWire::from(
+            Ok(Outcome::Sample(SampleJson::from(
                 &client.disturb(&device, &channel, value)?,
             )))
         }
@@ -1149,9 +1218,9 @@ impl<R: BufRead, W: Write> WireClient<R, W> {
 
     fn sample(&mut self, method: &str, params: Value) -> MhsResult<Sample> {
         let result = self.call(method, params)?;
-        let wire: SampleWire = serde_json::from_value(result)
+        let json: SampleJson = serde_json::from_value(result)
             .map_err(|e| MhsError::Transport(format!("wire: result is not a sample: {e}")))?;
-        Ok(wire.into())
+        Ok(json.into())
     }
 
     fn null(&mut self, method: &str, params: Value) -> MhsResult<()> {
@@ -1313,6 +1382,20 @@ impl<R: BufRead, W: Write> MhsClient for WireClient<R, W> {
         clock
             .as_f64()
             .ok_or_else(|| MhsError::Transport("wire: poll result is not a number".into()))
+    }
+
+    fn preflight(
+        &mut self,
+        device: &DeviceId,
+        channel: &str,
+        value: MhsValue,
+    ) -> MhsResult<PreflightReport> {
+        refuse_non_finite(&format!("{device}:{channel}"), &value)?;
+        self.decode(
+            "preflight",
+            serde_json::json!({ "device": device, "channel": channel, "value": value.to_json() }),
+            "a preflight report",
+        )
     }
 
     fn disturb(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {

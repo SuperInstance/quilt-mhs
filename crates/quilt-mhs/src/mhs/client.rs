@@ -70,7 +70,7 @@ use crate::mhs::types::*;
 ///    rate-limit bookkeeping entry are exactly as they were. There is no
 ///    "clamp and accept": an out-of-limit value is refused, never adjusted.
 /// 3. **The envelope is checked before the interlock, in a fixed order.**
-///    Mirror the order of `SimDevice::enforce` in `mhs::mock`, which the
+///    Mirror the order of `SimDevice::enforce` in `mhs::sim`, which the
 ///    conformance suite pins:
 ///    1. device latched after an abort → [`MhsError::Aborted`];
 ///    2. channel exists and is writable → [`MhsError::Unknown`];

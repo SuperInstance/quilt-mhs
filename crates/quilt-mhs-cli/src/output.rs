@@ -44,6 +44,12 @@ impl Out {
         }
     }
 
+    /// Whether `--quiet` was given: commands that have something to say
+    /// even when quiet (an incomplete program's reason) consult this.
+    pub fn is_quiet(&self) -> bool {
+        self.quiet
+    }
+
     /// Print text the library produced (the conformance table, a
     /// scenario report) as it is, with its trailing newline.
     pub fn text(&self, text: &str) -> io::Result<()> {

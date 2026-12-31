@@ -486,7 +486,7 @@ fn sane_interval((lo, hi): (f64, f64)) -> bool {
 /// violation reported by [`DeviceManifest::validate`].
 ///
 /// `#[non_exhaustive]`: validation rules are safety rules and will grow
-/// (Round 2's file loader will add its own). Match with a `_` arm.
+/// (the file loader and the wire server add their own). Match with a `_` arm.
 ///
 /// `PartialEq` but not `Eq`: several payloads carry the offending `f64`,
 /// and a non-finite value — exactly what [`ManifestError::BadRange`] and
@@ -828,7 +828,7 @@ impl std::fmt::Display for MhsError {
 
 impl std::error::Error for MhsError {}
 
-// Wire transports (Round 2) frame messages as JSON over a byte stream and
+// Wire transports frame messages as JSON over a byte stream and
 // will use `?` on both of these. The `json:` / `io:` prefix keeps the
 // failure's origin visible in the message, since `Transport` collapses
 // every transport fault into one variant.

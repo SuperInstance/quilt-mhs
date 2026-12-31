@@ -3,14 +3,17 @@
 The protocol (the normative text is crates/quilt-mhs/src/mhs/wire.rs):
   Framing   UTF-8, one JSON object per line, each line ends with "\n".
   Request   {"id": 1, "method": "write", "params": {...}}. A null or absent
-            id makes it a notification: acted on, never answered.
+            id makes it a notification: acted on, never answered (a line
+            that is not a request object at all is answered with id null).
   Response  {"id": 1, "ok": true, "result": <json>} or
             {"id": 1, "ok": false, "error": {"kind", "message", "detail"}},
-            one line per request, echoing its id. This is not JSON-RPC.
+            one line per request, echoing its id — or id null when the
+            request's id could not be read. This is not JSON-RPC.
   Methods   discover {} | manifest {device} | read {device, channel}
             | write {device, channel, value} | run_program {steps: [...]}
             | abort {device, reason} | hold_grant {device, channel}
             | release_grant {device, channel} | poll {dt}
+            | preflight {device, channel, value}
             | disturb {device, channel, value}.
             Parameters are snake_case and exactly the ones listed.
   Values    A JSON scalar only (number, string, boolean, null), never an
@@ -95,6 +98,12 @@ class Mhs:
             dt = "nan" if math.isnan(dt) else ("inf" if dt > 0 else "-inf")
         return self._call("poll", {"dt": dt})
 
+    def disturb(self, device, channel, value):
+        """Fault injection (operators only): set a channel without asking the
+        envelope. Raises MhsError("forbidden") unless the server was started
+        with fault injection allowed."""
+        return self._call("disturb", {"device": device, "channel": channel, "value": value})
+
     def close(self):
         """End the input; the server exits once it has answered everything."""
         self._process.stdin.close()
@@ -111,14 +120,29 @@ class Mhs:
         line = self._process.stdout.readline()
         if not line:
             raise MhsError("transport", f"the server closed the pipe before answering `{method}`")
-        response = json.loads(line)
+        try:
+            response = json.loads(line)
+        except ValueError as e:
+            raise MhsError("transport", f"the server's answer is not JSON: {e}") from None
+        if not isinstance(response, dict):
+            raise MhsError("transport", "the server's answer is not a JSON object")
         if response.get("id") != request_id:
-            raise MhsError("transport", f"answer id {response.get('id')} to request {request_id}")
-        if not response.get("ok"):
+            # A server that could not read the request answers with id null
+            # and a bad_request; surface its reason rather than the id.
             error = response.get("error") or {}
+            raise MhsError("transport",
+                           f"answer id {response.get('id')} to request {request_id}"
+                           + (f": {error.get('message')}" if error else ""))
+        if not response.get("ok"):
+            error = response.get("error")
+            if not isinstance(error, dict):
+                raise MhsError("transport", "the server returned an error without an object")
             raise MhsError(error.get("kind", "transport"),
                            error.get("message", "the server returned an error without a message"))
-        return response.get("result")
+        if "result" not in response:
+            raise MhsError("transport",
+                           f"a successful answer to `{method}` carried no result")
+        return response["result"]
 
 
 def main(argv):

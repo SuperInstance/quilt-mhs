@@ -28,6 +28,19 @@
 //! and [`disturb`](crate::mhs::client::MhsClient::disturb) is refused
 //! without anything being sent.
 //!
+//! # Pointing a harness at it
+//!
+//! The command-line crate serves the mock lab: `quilt-mhs mcp` (build with
+//! `cargo build -p quilt-mhs-cli`). A harness configuration that spawns a
+//! command — Claude Desktop's `claude_desktop_config.json`, Cursor's
+//! `mcp.json`, and most others — only needs the binary's path:
+//!
+//! ```json
+//! { "mcpServers": { "quilt-mhs": { "command": "/path/to/quilt-mhs", "args": ["mcp"] } } }
+//! ```
+//!
+//! `docs/AGENT-GUIDE.md` walks through a whole session.
+//!
 //! # Framing
 //!
 //! UTF-8, one JSON object per line, lines end with `\n` (a trailing `\r` is
