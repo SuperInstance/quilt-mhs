@@ -23,6 +23,7 @@ fn committed_schemas_match_generated() {
         ("mhs-abort-receipt.schema.json", "AbortReceipt"),
         ("mhs-device-spec.schema.json", "DeviceSpec"),
         ("mhs-scenario.schema.json", "Scenario"),
+        ("mhs-wire-error.schema.json", "WireError"),
     ] {
         let committed: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")),
@@ -47,7 +48,11 @@ fn committed_schemas_match_generated() {
                 serde_json::to_value(schemars::schema_for!(quilt_mhs::mhs::file::DeviceSpec))
                     .unwrap()
             }
-            _ => serde_json::to_value(schemars::schema_for!(quilt_mhs::mhs::scenario::Scenario))
+            "Scenario" => {
+                serde_json::to_value(schemars::schema_for!(quilt_mhs::mhs::scenario::Scenario))
+                    .unwrap()
+            }
+            _ => serde_json::to_value(schemars::schema_for!(quilt_mhs::mhs::wire::WireError))
                 .unwrap(),
         };
         assert_eq!(

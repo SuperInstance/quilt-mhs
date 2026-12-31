@@ -140,8 +140,91 @@ pub struct LagSpec {
 /// checks and the errors; nothing is served before the manifest
 /// validates.
 pub fn parse_device(json: &str) -> MhsResult<SimDevice> {
+    // Valid JSON first (so the scanner below only ever sees well-formed
+    // text), then no repeated keys, then the typed shape.
+    serde_json::from_str::<serde_json::Value>(json)?;
+    refuse_duplicate_keys(json)?;
     let spec: DeviceSpec = serde_json::from_str(json)?;
     spec.build()
+}
+
+/// Refuse a JSON object that names a key twice anywhere in its tree.
+///
+/// `serde_json` keeps the last value of a repeated map key silently, so a
+/// device file that says `channel_limits: {"bath.setpoint": [1, 2],
+/// "bath.setpoint": [0, 100]}` would be served enforcing the wider limit
+/// with no warning. `validate()` already refuses a channel listed twice
+/// for the same reason; this closes the text-level twin of that hole.
+/// The text must already be valid JSON. Keys are compared as written, so
+/// `"a"` and `"\u0061"` are treated as different keys.
+fn refuse_duplicate_keys(text: &str) -> MhsResult<()> {
+    enum Frame {
+        Object {
+            keys: std::collections::BTreeSet<String>,
+            expecting_key: bool,
+        },
+        Array,
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let mut raw = String::new();
+                loop {
+                    match chars.next() {
+                        Some('\\') => {
+                            raw.push('\\');
+                            if let Some(e) = chars.next() {
+                                raw.push(e);
+                            }
+                        }
+                        Some('"') | None => break,
+                        Some(other) => raw.push(other),
+                    }
+                }
+                if let Some(Frame::Object {
+                    keys,
+                    expecting_key,
+                }) = stack.last_mut()
+                {
+                    if *expecting_key {
+                        if !keys.insert(raw.clone()) {
+                            return Err(MhsError::Transport(format!(
+                                "json: duplicate key \"{raw}\" in an object: the second value would \
+                                 silently win"
+                            )));
+                        }
+                        *expecting_key = false;
+                    }
+                }
+            }
+            '{' => stack.push(Frame::Object {
+                keys: std::collections::BTreeSet::new(),
+                expecting_key: true,
+            }),
+            '[' => stack.push(Frame::Array),
+            '}' | ']' => {
+                stack.pop();
+            }
+            ',' => {
+                if let Some(Frame::Object { expecting_key, .. }) = stack.last_mut() {
+                    *expecting_key = true;
+                }
+            }
+            c if c.is_whitespace() || c == ':' => {}
+            _ => {
+                // a number or literal: skip to the next structural character
+                while let Some(&n) = chars.peek() {
+                    if n == ',' || n == '}' || n == ']' || n.is_whitespace() {
+                        break;
+                    }
+                    chars.next();
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// [`parse_device`] on the contents of `path`. A file that cannot be read
@@ -175,5 +258,29 @@ fn at(path: &Path, e: MhsError) -> MhsError {
         MhsError::Transport(s) => MhsError::Transport(format!("{}: {s}", path.display())),
         MhsError::BadValue(s) => MhsError::BadValue(format!("{}: {s}", path.display())),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod scanner_tests {
+    use super::refuse_duplicate_keys;
+
+    #[test]
+    fn nested_objects_may_repeat_keys_across_siblings() {
+        assert!(refuse_duplicate_keys(r#"{"a":[{"x":1},{"x":2}],"b":{"x":3}}"#).is_ok());
+        assert!(refuse_duplicate_keys(r#"{"a":{"b":1},"c":{"b":2}}"#).is_ok());
+        assert!(refuse_duplicate_keys(r#"{}"#).is_ok());
+        assert!(refuse_duplicate_keys(r#"[]"#).is_ok());
+        assert!(refuse_duplicate_keys(r#"[1,2,3]"#).is_ok());
+        assert!(refuse_duplicate_keys(r#"{"s":"a\"b","t":"x"}"#).is_ok());
+        assert!(refuse_duplicate_keys(r#"{"k":1.5e3,"j":-0.5,"b":true,"n":null}"#).is_ok());
+    }
+
+    #[test]
+    fn repeated_keys_in_one_object_are_refused() {
+        assert!(refuse_duplicate_keys(r#"{"a":1,"a":2}"#).is_err());
+        assert!(refuse_duplicate_keys(r#"{"a":{"x":1,"x":2}}"#).is_err());
+        assert!(refuse_duplicate_keys(r#"{"a":[{"x":1,"x":2}]}"#).is_err());
+        assert!(refuse_duplicate_keys(r#"{"a":[],"a":{}}"#).is_err());
     }
 }

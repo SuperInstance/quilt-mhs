@@ -63,9 +63,17 @@
 //! `null` — never a tagged object such as `{"Float": 65.0}`. The wire uses
 //! [`MhsValue::from_json`] and [`MhsValue::to_json`] in both directions,
 //! so the spelling is preserved: `65` is an `Int` and `65.0` is a `Float`,
-//! and they stay that way across a round trip. Arrays and objects are not
-//! values and are a `bad_request`. `null` is a value (the device refuses
-//! it per channel, as it would when called directly).
+//! and they stay that way across a round trip. A double crosses the wire
+//! exactly — the same bits come out as went in, with all 17 significant
+//! digits (this crate enables serde_json's `float_roundtrip`; an
+//! implementer in another language should use an exact parser too, or a
+//! setpoint can drift by one ulp). Arrays and objects are not values and
+//! are a `bad_request`. `null` is a value (the device refuses it per
+//! channel, as it would when called directly).
+//!
+//! A JSON object that names a member twice is read with the last value
+//! winning, on both ends (serde_json's behaviour). Clients should not
+//! send such an object; the server does not try to detect it.
 //!
 //! JSON has no spelling for NaN or ±∞. A non-finite [`MhsValue::Float`]
 //! therefore cannot be sent: [`WireClient`] refuses it locally with
@@ -91,20 +99,23 @@
 //!
 //!   | `kind` | When | `detail` |
 //!   |---|---|---|
-//!   | `bad_request` | the line is not JSON or not an object; `id` is neither an unsigned integer nor null; `method` is missing or not a string; a member is unexpected; a parameter is missing, extra or wrongly typed | `Transport(message)` |
+//!   | `bad_request` | the line is not UTF-8, not JSON or not an object; `id` is neither an unsigned integer nor null; `method` is missing or not a string; a member is unexpected; a parameter is missing, extra or wrongly typed | `Transport(message)` |
 //!   | `method_not_found` | the method is not one of the table above | `Transport(message)` |
 //!   | `forbidden` | `disturb` on a server that does not allow fault injection | `Transport(message)` |
 //!
 //! - `message` — the `Display` of the error (or, for a protocol-level
 //!   error, the explanation).
 //! - `detail` — the [`MhsError`] itself as serde serializes it (externally
-//!   tagged, e.g. `{"SafetyViolation": ["dev:channel", "value ..."]}`), so
-//!   a Rust client rebuilds the exact variant with its payloads. A client
-//!   that cannot make sense of `detail` falls back to
-//!   `Transport(message)`.
+//!   tagged), so a Rust client rebuilds the exact variant with its
+//!   payloads. The shapes: `{"SafetyViolation": ["dev:channel", "why"]}`
+//!   (two strings; `GrantRequired`, `Unknown`, `Aborted`, `BadValue` and
+//!   `Transport` carry one string each, e.g. `{"Unknown": "dev:channel"}`),
+//!   and `"NotMonotonic"` (a bare string, no payload). A client that
+//!   cannot make sense of `detail` falls back to `Transport(message)`.
 //!
-//! A response to an unparseable line carries `"id": null`; otherwise it
-//! echoes the request's id.
+//! A response to an unparseable line carries `"id": null` — and so does a
+//! parseable line whose `id` is not an unsigned integer; otherwise the
+//! response echoes the request's id.
 //!
 //! # Examples
 //!
@@ -1096,13 +1107,24 @@ impl<R: BufRead, W: Write> WireClient<R, W> {
         Ok(id)
     }
 
-    /// Read exactly one response line. End of input before any byte is
-    /// the connection closing; anything else that goes wrong reading is
-    /// an io error, and both are reported as [`MhsError::Transport`].
+    /// Read exactly one response line, never more than
+    /// [`MAX_LINE_BYTES`] bytes of it: a server that never sends a
+    /// newline must not be able to grow the client's memory without bound.
+    /// End of input before any byte is the connection closing; anything
+    /// else that goes wrong reading is an io error, and both are reported
+    /// as [`MhsError::Transport`].
     fn read_response(&mut self) -> MhsResult<Value> {
         let mut bytes = Vec::new();
-        if self.reader.read_until(b'\n', &mut bytes)? == 0 {
+        let read = (&mut self.reader)
+            .take(MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut bytes)?;
+        if read == 0 {
             return Err(MhsError::Transport("wire: connection closed".into()));
+        }
+        if bytes.len() > MAX_LINE_BYTES && bytes.last() != Some(&b'\n') {
+            return Err(MhsError::Transport(format!(
+                "wire: response line is longer than {MAX_LINE_BYTES} bytes"
+            )));
         }
         let line = String::from_utf8(bytes)
             .map_err(|_| MhsError::Transport("wire: response is not UTF-8".into()))?;

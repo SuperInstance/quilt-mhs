@@ -492,7 +492,7 @@ pub fn mock_laser() -> DeviceManifest {
         model: "MockLaser L1 (QuEra-class)".into(),
         firmware: "0.1.0-mock".into(),
         tags: vec![
-            "689 nm Rydberg reference cavity; Rb-87 D2 line; lock holds ±200 kHz cold.".into(),
+            "689 nm Rydberg reference cavity; Rb-87 D2 line; lock holds ±200 Hz cold.".into(),
             "Mechanical disturbance >0.3 g breaks lock for ~6 s; agent must shed load during recovery.".into(),
             "100% current at 25°C ambient → 2 W intracavity — no eyewear in beam path.".into(),
             "Press cites 99.3% autonomous relock at QuEra (F12). Controller's job: detect & shed, not relock.".into(),

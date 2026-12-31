@@ -462,8 +462,13 @@ impl SimDevice {
                 .unwrap_or(0.0);
             let goal = self.state.get(src).and_then(|v| v.as_f64()).unwrap_or(cur);
             let relaxed = cur + (goal - cur) * (1.0 - (-dt / tau).exp());
-            self.state
-                .insert(target_ch.clone(), MhsValue::Float(relaxed));
+            // Physics can be driven to absurd magnitudes by a disturbance
+            // (±1e308 on a lag pair overflows `goal - cur`), but a channel
+            // never holds a non-finite value: the actual stays where it was.
+            if relaxed.is_finite() {
+                self.state
+                    .insert(target_ch.clone(), MhsValue::Float(relaxed));
+            }
         }
     }
 

@@ -141,10 +141,11 @@ impl SheetRuntime {
     /// [`MhsError::NotMonotonic`] and leaves the clock untouched. Returns
     /// the new clock value.
     pub fn tick(&mut self, dt: f64) -> MhsResult<f64> {
-        if !(dt.is_finite() && dt > 0.0) {
+        let next = self.clock + dt;
+        if !(dt.is_finite() && dt > 0.0 && next.is_finite()) {
             return Err(MhsError::NotMonotonic);
         }
-        self.clock += dt;
+        self.clock = next;
         Ok(self.clock)
     }
 }

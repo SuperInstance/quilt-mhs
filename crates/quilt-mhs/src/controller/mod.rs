@@ -392,18 +392,16 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     /// - **Cycles terminate.** Each cell is visited at most once per call,
     ///   so `a → b → a` sets both and returns instead of recursing forever.
     pub fn effect(&mut self, name: &str, value: MhsValue) -> MhsResult<Vec<Sample>> {
-        let before: Vec<(String, MhsValue)> = self
-            .cells
-            .iter()
-            .filter(|(_, c)| c.binding.is_none())
-            .map(|(n, c)| (n.clone(), c.value.clone()))
-            .collect();
+        // Undo log: every cell whose cached value changes is recorded with
+        // its old value, so a refusal costs only the cells the effect
+        // actually touched (not a snapshot of the whole quilt).
+        let mut undo: Vec<(String, MhsValue)> = Vec::new();
         let mut samples = Vec::new();
         let mut visited = BTreeSet::new();
-        if let Err(e) = self.effect_inner(name, &value, &mut samples, &mut visited) {
-            for (n, v) in before {
+        if let Err(e) = self.effect_inner(name, &value, &mut samples, &mut visited, &mut undo) {
+            for (n, old) in undo.into_iter().rev() {
                 if let Some(c) = self.cells.get_mut(&n) {
-                    c.value = v;
+                    c.value = old;
                 }
             }
             return Err(e);
@@ -421,6 +419,7 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         value: &MhsValue,
         samples: &mut Vec<Sample>,
         visited: &mut BTreeSet<String>,
+        undo: &mut Vec<(String, MhsValue)>,
     ) -> MhsResult<()> {
         // each cell at most once per call — cycles in the cell graph are
         // legal, infinite loops are not
@@ -435,6 +434,8 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
                 let (device, channel) = (b.device.clone(), b.channel.clone());
                 let s = self.client.write(&device, &channel, value.clone())?;
                 samples.push(s);
+                // Not on the undo log: the device now holds this value, so
+                // the quilt's cached picture of it must keep it too.
                 let cell = self.cells.get_mut(name).unwrap();
                 cell.value = value.clone();
                 self.journal.push(OpEvent::EffectDevice {
@@ -452,6 +453,7 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
             }
             None => {
                 let cell = self.cells.get_mut(name).unwrap();
+                undo.push((name.to_string(), cell.value.clone()));
                 cell.value = value.clone();
             }
         }
@@ -468,7 +470,7 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
                     .unwrap_or(false)
                     || c.binding.is_none()
                 {
-                    self.effect_inner(&l, value, samples, visited)?;
+                    self.effect_inner(&l, value, samples, visited, undo)?;
                 }
             }
         }

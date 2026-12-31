@@ -4,7 +4,7 @@
     "model": "MockLaser L1 (QuEra-class)",
     "firmware": "0.1.0-mock",
     "tags": [
-      "689 nm Rydberg reference cavity; Rb-87 D2 line; lock holds ±200 kHz cold.",
+      "689 nm Rydberg reference cavity; Rb-87 D2 line; lock holds ±200 Hz cold.",
       "Mechanical disturbance >0.3 g breaks lock for ~6 s; agent must shed load during recovery.",
       "100% current at 25°C ambient → 2 W intracavity — no eyewear in beam path.",
       "Press cites 99.3% autonomous relock at QuEra (F12). Controller's job: detect & shed, not relock."

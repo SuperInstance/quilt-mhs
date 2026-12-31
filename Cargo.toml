@@ -17,7 +17,9 @@ documentation = "https://docs.rs/quilt-mhs"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# float_roundtrip: parse and print doubles exactly. Without it serde_json
+# is fast but off by one ulp, and a setpoint must cross a wire unchanged.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 schemars = "0.8"
 
 [profile.release]

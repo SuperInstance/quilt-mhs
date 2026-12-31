@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WireError",
+  "description": "An error as it travels on the wire. `detail` is the MhsError as serde serializes it, externally tagged, e.g. {\"SafetyViolation\": [\"dev:channel\", \"why\"]}; a client that cannot decode it falls back to Transport(message).",
+  "type": "object",
+  "required": [
+    "detail",
+    "kind",
+    "message"
+  ],
+  "properties": {
+    "detail": true,
+    "kind": {
+      "$ref": "#/definitions/WireErrorKind"
+    },
+    "message": {
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "WireErrorKind": {
+      "description": "The stable, machine-readable class of a [`WireError`]: what a non-Rust implementer switches on. Serialized as the snake_case string of the variant name (`\"safety_violation\"`), and nothing else, so the string can be pinned by a test and depended on from any language.\n\n`#[non_exhaustive]`: a protocol-level kind may yet be added. Match with a `_` arm.",
+      "oneOf": [
+        {
+          "description": "Device or channel does not exist.",
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        },
+        {
+          "description": "The device's safety envelope refused the value; state is unchanged.",
+          "type": "string",
+          "enum": [
+            "safety_violation"
+          ]
+        },
+        {
+          "description": "The channel is destructive and no interlock grant is held.",
+          "type": "string",
+          "enum": [
+            "grant_required"
+          ]
+        },
+        {
+          "description": "The device is latched after an abort.",
+          "type": "string",
+          "enum": [
+            "aborted"
+          ]
+        },
+        {
+          "description": "The value is not a value the channel can take.",
+          "type": "string",
+          "enum": [
+            "bad_value"
+          ]
+        },
+        {
+          "description": "The clock only advances.",
+          "type": "string",
+          "enum": [
+            "not_monotonic"
+          ]
+        },
+        {
+          "description": "A failure below or beside the device: io, a server that cannot be reached, a response that does not make sense.",
+          "type": "string",
+          "enum": [
+            "transport"
+          ]
+        },
+        {
+          "description": "The request itself is malformed: not JSON, not an object, a bad `id`, a missing or non-string `method`, an unexpected member, or a parameter that is missing, extra or of the wrong type.",
+          "type": "string",
+          "enum": [
+            "bad_request"
+          ]
+        },
+        {
+          "description": "The method is not one the server implements.",
+          "type": "string",
+          "enum": [
+            "method_not_found"
+          ]
+        },
+        {
+          "description": "The method exists but is not permitted on this server — today, `disturb` on a server built without fault injection.",
+          "type": "string",
+          "enum": [
+            "forbidden"
+          ]
+        }
+      ]
+    }
+  }
+}
