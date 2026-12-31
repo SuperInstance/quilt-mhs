@@ -606,6 +606,16 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     /// A device with a teardown fault ([`QuiltMhsAdapter::faults`]) never
     /// appears here for the grant the transport took back: the adapter does
     /// not stand behind an interlock it cannot confirm.
+    ///
+    /// What is left is the adapter's own record of grants it asked the
+    /// transport to hold, not a readback from the device. A transport that
+    /// drops a grant on its own side — an abort from a failed program, an
+    /// estop pressed at the machine — is not asked, and MHS has no surface
+    /// that reports it, so a holder can still be listed here after the
+    /// device took the interlock back. That staleness only ever points the
+    /// safe way: nothing is unlocked by reading this map, the device refuses
+    /// the write with `GrantRequired`, and the cell has to earn the grant
+    /// again.
     pub fn interlocks(&self) -> &BTreeMap<(DeviceId, String), BTreeSet<String>> {
         &self.grants
     }

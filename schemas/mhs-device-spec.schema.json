@@ -24,7 +24,7 @@
       ]
     },
     "state": {
-      "description": "channel -> initial value, natural JSON (via [`MhsValue::from_json`]). Every key must name a channel the manifest declares, and every value must be finite and of the channel's kind. A ranged writable left out starts parked at its park value; any other channel left out reads `Null`.",
+      "description": "channel -> initial value, natural JSON (via [`MhsValue::from_json`]). Every key must name a channel the manifest declares, and every value must be finite and of the channel's kind. A writable channel left out starts parked at the value its own envelope accepts (its `park`, or its bound's floor); any other channel left out reads `Null`.",
       "default": {},
       "type": "object",
       "additionalProperties": true

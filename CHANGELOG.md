@@ -17,17 +17,42 @@ These changes are planned for release as **0.2.0 "The Runnable Lab"**.
   (`Channel.park`, `SheetRuntime::declare_park`) rather than guessed: a
   scram parks engaged and an enable parks off, and only the vendor knows
   which is which.
+- **Safety:** the value an abort parked a channel at could sit outside the
+  envelope that bound it. A declared `park` was never checked against its
+  own channel's `range` or limit, so `range: [0, 10]` with `park: 9999.0`
+  validated and an estop drove the mechanism past the bound a command write
+  would have been refused for; a writable bounded only by `channel_limits`
+  had no park at all and stayed live at its last commanded value through
+  the whole teardown; and an enum floor that was not an exact index was
+  truncated (`[0.5, 3.5]` parked `Int(0)`) or saturated (`[1e19, 2e19]`
+  parked `Int(i64::MAX)`), below its own range. One rule covers all three:
+  `DeviceManifest::park_of` names where each writable channel parks — zero
+  inside its bound, else that bound's floor, the declared `park` where
+  there is no numeric axis — and it answers nothing the channel's own
+  envelope would refuse (an enum only at an exact in-range index).
+  `validate()` rule 15 refuses a writable channel with no such value
+  (`UnparkableWritable`), every park write goes through the same
+  `envelope_allows` a command does, and conformance **C9** now probes the
+  whole writable set instead of only the ranged part of it — which is how
+  the limit-only case got past the first audit (`tests/red_team_adv2.rs`).
 - **Safety:** `validate()` bounded writable `number` channels and left
   `enum` unbounded, so a mode channel accepted `Int(i64::MAX)` as an
   index. An enum index is the same numeric axis: rule 12 covers both, and
-  new rule 15 refuses a writable `bool`/`text` channel that declares no
-  park value an abort could leave it at.
+  rule 15 refuses any writable channel with no value an abort could
+  honestly leave it at (see the park rule above).
 - **Safety:** FORGET failed OPEN. A transport that died between the grant
   release and the abort left the device unlatched and un-parked while the
   adapter still reported the grant: now the device is recorded as
   unknown-state (`QuiltMhsAdapter::faults`), the grant record goes with the
   release that really happened, and every path that could drive the device
   refuses it until `reconcile` stops it for real.
+- **Safety:** a FORGET that failed mid-teardown had already destroyed the
+  cell's links, because the link removal ran before the transport was
+  asked to stop the device. The cell survived the error connected in the
+  operator's books and disconnected in the fabric, and its retry reported
+  a smaller job than the first attempt. The links come off **after** the
+  transport confirms, so a failed FORGET leaves the cell whole and the
+  retry is the same call with the same receipt.
 - **Safety:** the wire server answered malformed notifications with a null
   id, which desyncs a stop-and-wait client for the rest of the session.
   A line whose id is null or absent is never answered, however broken it
@@ -64,15 +89,16 @@ These changes are planned for release as **0.2.0 "The Runnable Lab"**.
 - **Safety:** every clock (`MockMHS::tick`, `QuiltMhsAdapter::tick`,
   `SheetRuntime::tick`) refuses non-finite `dt`; NaN used to poison the
   clock permanently.
-- Abort parks every ranged writable channel, not only those with a
-  numeric value already in state.
+- Abort parks every writable channel, not only those with a numeric value
+  already in state — the bound it parks against is the `range`, or the
+  limit in `channel_limits` where there is no range.
 - **Safety (adversarial review):** EFFECT through a link cycle
   (`a → b → a`) recursed until the stack overflowed; it now visits each
   cell once per call.
 - **Safety:** an abort used to park symmetric-range mechanisms at their
   NEGATIVE limit (an estop commanded the arm joint to −90°). Channels
-  now have a park value — zero when the range contains zero, otherwise
-  the range floor.
+  now have a park value — zero when their bound contains zero, otherwise
+  that bound's floor.
 - **Safety:** FORGET released grants only in the controller's
   bookkeeping; the transport kept them, so after an operator cleared the
   latch a destructive write was accepted with no new grant. FORGET now

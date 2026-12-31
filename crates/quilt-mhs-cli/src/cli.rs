@@ -247,9 +247,9 @@ pub enum Cmd {
 
     /// Stop one device and latch it
     #[command(long_about = on_transport(
-        "Abort one device: park every ranged writable channel at its \
-         safe value, latch the device against further writes, and print \
-         the receipt as JSON.",
+        "Abort one device: park every writable channel at the value its \
+         own envelope accepts, latch the device against further writes, and \
+         print the receipt as JSON.",
         "The reason is recorded verbatim and must say why the device is \
          being stopped. A latched device refuses writes and grants until \
          an operator clears it; this command cannot clear a latch."

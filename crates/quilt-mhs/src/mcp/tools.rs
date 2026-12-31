@@ -504,7 +504,9 @@ impl Tool {
             }
             Tool::Abort => {
                 "Abort one device: latch it against further writes, drop every grant held \
-                 on it and park each of its ranged writable channels at its park value. \
+                 on it and park each of its writable channels at the value that channel's own \
+                 safety envelope accepts (zero inside its bound, else that bound's floor, \
+                 else the park the manifest declares). \
                  Return a receipt {device, reason, latched}. The reason is required and \
                  recorded verbatim, for the operator who reads it: say why. An abort is \
                  final for an agent: no tool clears the latch, and every later write to \

@@ -40,8 +40,8 @@
 //! ```
 //!
 //! `state` and `lag` may be omitted. A channel left out of `state` reads
-//! `null` — except a ranged writable, which starts parked at its park
-//! value. A channel literal needs `kind` only when it is not `number`.
+//! `null` — except a writable channel with a bound, which starts parked at
+//! the value its own envelope accepts. A channel literal needs `kind` only when it is not `number`.
 //! An unknown field in the spec or in a lag pair is refused
 //! (`deny_unknown_fields`), so a misspelled `state`, `lag`, `actual`,
 //! `source` or `tau_s` is an error rather than a setting silently ignored;
@@ -84,9 +84,10 @@ pub struct DeviceSpec {
     pub manifest: DeviceManifest,
     /// channel -> initial value, natural JSON (via [`MhsValue::from_json`]).
     /// Every key must name a channel the manifest declares, and every
-    /// value must be finite and of the channel's kind. A ranged writable
-    /// left out starts parked at its park value; any other channel left
-    /// out reads `Null`.
+    /// value must be finite and of the channel's kind. A writable channel
+    /// left out starts parked at the value its own envelope accepts (its
+    /// `park`, or its bound's floor); any other channel left out reads
+    /// `Null`.
     #[serde(default)]
     pub state: BTreeMap<String, serde_json::Value>,
     /// First-order links: on every tick, each [`LagSpec::actual`] relaxes

@@ -243,7 +243,9 @@ device (`stirrer.json`):
 
 Nothing in it is served until the manifest passes `validate()` (15 rules)
 and every state key names a declared channel with a value of the right
-kind. The loader is the CLI's `--device` flag, or `quilt_mhs::mhs::file`
+kind. A `--wire` transport is checked the same way once, at startup, before
+`serve` or `mcp` will expose it — a snapshot, not a per-call re-check
+(SECURITY.md). The loader is the CLI's `--device` flag, or `quilt_mhs::mhs::file`
 from Rust:
 
 ```bash
@@ -331,9 +333,16 @@ checked before range because a range check only sees numbers — that is
 exactly how a string once landed on a numeric setpoint.
 
 **Abort parks, latches, and drops every grant (A-9, A-13).** An abort parks
-every ranged writable channel at its *park value* — zero when the range
-contains zero (a joint rests at 0°, it is not commanded to −90°), otherwise
-the range floor (a heater or a pump goes to its minimum) — then refuses
+every writable channel at its *park value* — zero when its bound contains
+zero (a joint rests at 0°, it is not commanded to −90°), otherwise the floor
+of that bound (a heater or a pump goes to its minimum), where the bound is
+the declared `range` or, if that is absent, the limit `channel_limits`
+enforces; a `bool` or `text` channel parks at the value its manifest
+declares, because which end is safe is the vendor's fact and not a guess.
+The value an estop stores is one a command write could have written: the
+same envelope gates both, and a writable channel that cannot name such a
+value is refused as a manifest (`UnparkableWritable`) rather than served
+and then left live by the stop. An abort then refuses
 every write and every grant until an **operator** clears the latch
 (`Lab::clear_abort`, `QuiltDeviceProfile::clear_abort`; deliberately not
 on `MhsClient`, not a CLI command, not an MCP tool). The first reason that

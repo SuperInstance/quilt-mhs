@@ -180,8 +180,10 @@ cargo run -p quilt-mhs-cli -- abort mock-thermal-01 --reason "operator: door ope
 {"device":"mock-thermal-01","reason":"operator: door open","latched":true}
 ```
 
-Every ranged writable channel is parked at its park value (zero when the
-range contains zero, otherwise the range floor), every grant on the
+Every writable channel is parked at the value its own envelope accepts
+(zero when its bound contains zero, otherwise that bound's floor — the
+`range`, or the `channel_limits` limit where there is no range; a `bool` or
+`text` channel at the `park` its manifest declares), every grant on the
 device is dropped, and the device refuses writes and grants until an
 operator clears the latch. The reason is required, recorded verbatim and
 must say something; a blank one is exit 2. **No CLI command clears a

@@ -55,10 +55,15 @@ working through the trait cannot clear its own abort. An agent *can*
 cause an abort — by calling `abort`, by sending a program with a rejected
 step on `MockMHS` or over a `FederationLink`, or by a controller
 forgetting the last grant holder on a device — which is the safe
-direction. On abort, ranged writable channels are parked at their park
-value (assumption A-9): zero when the range contains zero — a joint
-rests at 0°, it is not commanded to its negative limit — otherwise the
-range floor. An abort also drops every grant on the device, and a grant
+direction. On abort, **every** writable channel is parked at its park
+value (assumption A-9): zero when the channel's bound contains zero — a
+joint rests at 0°, it is not commanded to its negative limit — otherwise
+that bound's floor, where the bound is the declared `range` or, for a
+channel with no range, the limit `channel_limits` enforces; a `bool` or
+`text` channel parks at the value its manifest declares. The value the
+stop leaves is one the envelope would have accepted from a command, so an
+estop cannot park a mechanism somewhere a write could not go. An abort
+also drops every grant on the device, and a grant
 cannot be taken while the device is latched (A-13): interlocks are
 re-earned after an operator clears the latch, never inherited through it.
 
@@ -165,6 +170,12 @@ options need to be understood before it is pointed at anything:
   transport (`serve`, `mcp`) it checks every device it names against
   `validate()` and refuses to start if one publishes an invalid manifest;
   that proves the manifest is consistent, not that the device keeps it.
+  The check is a **startup snapshot** taken once per served transport: a
+  transport that changes its manifest after `serve` or `mcp` accepted it
+  keeps being served without re-validation, and every later call goes
+  against whatever it publishes now. Nothing in this process polices a
+  running transport, and this crate cannot make the far side honest — it
+  checks consistency, not honesty.
   One-shot commands do not pay that round trip and do not get that check.
 - **`serve` and `mcp` have no authentication, and no caller attribution.**
   They read requests from stdin until it closes; anyone who can write to

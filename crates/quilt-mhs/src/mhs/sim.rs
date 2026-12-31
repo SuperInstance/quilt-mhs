@@ -14,8 +14,8 @@
 //! # A simulated device
 //!
 //! A [`SimDevice`] *enforces* its declared envelope (violations reject and
-//! leave state untouched), latches after abort, parks its ranged writables
-//! when it does, and steps first-order dynamics on demand. It is built
+//! leave state untouched), latches after abort, parks every writable
+//! channel when it does, and steps first-order dynamics on demand. It is built
 //! through [`SimDevice::new`], which validates the manifest before
 //! anything is served and refuses state the manifest does not describe: a
 //! device that exists is one whose envelope can be trusted.
@@ -185,10 +185,11 @@ impl SimDevice {
     /// 3. every state value must be finite and of its channel's
     ///    [`ChannelKind`] — else [`MhsError::BadValue`], the same rule a
     ///    command and a disturbance obey;
-    /// 4. every ranged writable channel with no state entry starts at its
-    ///    [`park_value`](Channel::park_value): a device starts parked (zero
-    ///    inside a symmetric range, the range floor otherwise). Any other
-    ///    channel left out of `state` has no value and reads `Null`.
+    /// 4. every writable channel with no state entry starts at the value
+    ///    [`park_of`](DeviceManifest::park_of) names for it: a device starts
+    ///    parked (zero inside its bound, that bound's floor otherwise, the
+    ///    declared `park` where there is no numeric axis). Any other channel
+    ///    left out of `state` has no value and reads `Null`.
     ///
     /// First-order dynamics are added afterwards with
     /// [`with_lag`](Self::with_lag), which checks them.
@@ -456,14 +457,17 @@ impl SimDevice {
         }
     }
 
-    /// Park every writable channel at its
-    /// [`park_as_value`](Channel::park_as_value) (A-9): zero when the range
+    /// Park every writable channel at the value
+    /// [`DeviceManifest::park_of`] names for it (A-9): zero when its bound
     /// contains zero (a joint rests at 0°, it is not commanded to -90°),
-    /// otherwise the range floor (a heater or pump goes to its minimum),
-    /// `false` for a boolean, the empty string for a text channel. An
-    /// estop that leaves an enable live is not an estop, so a writable
-    /// channel is never simply left as it is — only a writable number or
-    /// enum with no declared range has no floor to park at. This is what
+    /// otherwise that bound's floor — the declared `range`, or the limit in
+    /// `channel_limits` where there is no range (a heater or pump goes to its
+    /// minimum) — or the `park` the manifest declares for a kind with no
+    /// numeric axis. An estop that leaves an enable live is not an estop, so a
+    /// writable channel is never simply left as it is, and every value stored
+    /// here passes the same [`envelope_allows`](DeviceManifest::envelope_allows)
+    /// gate a command write does: a park the envelope would refuse cannot be
+    /// written by a teardown either. This is what
     /// [`abort`](MhsClient::abort) does to a device; clearing the latch
     /// afterwards does not un-park them.
     pub fn park(&mut self) {
@@ -509,8 +513,8 @@ impl SimDevice {
 /// Latches are first-out. The reason that stopped a device is the one it
 /// keeps: aborting an already-latched device changes nothing and its
 /// receipt carries the original reason, so a refused command can never
-/// rewrite why the machine stopped. An abort parks every ranged writable at
-/// its park value (A-9); clearing the latch
+/// rewrite why the machine stopped. An abort parks every writable channel at
+/// the value its own envelope accepts (A-9); clearing the latch
 /// ([`clear_abort`](Self::clear_abort)) does not un-park them.
 ///
 /// Two operator-side actions are deliberately NOT on [`MhsClient`], because
@@ -857,11 +861,11 @@ impl MhsClient for Lab {
         // latch — otherwise a destructive write would sail through, with
         // no new grant, the moment an operator cleared the abort.
         self.grants.retain(|(d, _)| d != device);
-        // Safety teardown (A-9): park every ranged writable channel at its
-        // park value — zero when the range contains zero (a joint rests
-        // at 0°, it is not commanded to -90°), otherwise the range floor
-        // (a heater or pump goes to its minimum). Channels without a
-        // range are left as they are.
+        // Safety teardown (A-9): park every writable channel at the value its
+        // own envelope accepts — zero when its bound contains zero (a joint
+        // rests at 0°, it is not commanded to -90°), otherwise that bound's
+        // floor, the declared park where there is no numeric axis. No writable
+        // channel is left where the last command put it.
         dev.park();
         let receipt = AbortReceipt {
             device: device.clone(),

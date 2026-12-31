@@ -136,8 +136,9 @@ truth for the list):
 - C6 reads are pure/repeatable
 - C7 chained program (code file) completes
 - C8 (assumption A-6) abort latches against further writes
-- C9 (assumption A-9) abort parks every ranged writable channel at its
-  park value (zero inside a symmetric range, else the range floor)
+- C9 (assumption A-9) abort parks every writable channel at the value its
+  own envelope accepts (zero inside its bound, else that bound's floor, the
+  declared park where there is no numeric axis)
 - C10 a program with a bad step does not complete
 - C11 writing a second device leaves the first untouched
 - C12 the receipt reports exactly the steps that ran
@@ -258,9 +259,12 @@ A simulated instrument needs neither: a JSON device file loaded by
   `QuiltDeviceProfile::clear_abort`; `MockMHS` is a `Lab`). Agents do not
   unlatch their own aborts — that is the point, and no CLI command or MCP
   tool does it either.
-- Abort parks ranged writable channels at their park value (A-9): zero
-  when the range contains zero, otherwise the range floor. Conformance C9
-  checks this. Clearing the latch does not un-park them.
+- Abort parks every writable channel at the value its own envelope accepts
+  (A-9): zero when its bound contains zero, otherwise that bound's floor —
+  the `range`, or the limit in `channel_limits` where there is no range, and
+  the declared `park` where there is no numeric axis. Conformance C9 checks
+  the whole writable set, so a transport that parks only what has a `range`
+  fails it. Clearing the latch does not un-park them.
 - An abort drops every grant on the device (A-13); interlocks are
   re-earned after the clear, never inherited through it.
 

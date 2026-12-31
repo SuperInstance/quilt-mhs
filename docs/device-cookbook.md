@@ -66,10 +66,12 @@ written this way; start from one of them.
 
 `state` maps a channel name to its initial value as plain JSON. Every key
 must name a declared channel and every value must be finite and of the
-channel's kind — the same rule a command obeys. A ranged writable channel
-left out of `state` starts **parked** at its park value (zero when the
-range contains zero, otherwise the range floor); any other channel left
-out reads `null` until it is written.
+channel's kind — the same rule a command obeys. A writable channel with a
+bound left out of `state` starts **parked** at its park value (zero when
+the bound contains zero, otherwise that bound's floor — the `range`, or the
+`channel_limits` entry where there is no range; a `bool`/`text` channel at
+the `park` it declares); any other channel left out reads `null` until it
+is written.
 
 Each `lag` entry says that `actual` relaxes toward `source` with time
 constant `tau_s` seconds whenever the lab's clock is stepped: after
@@ -240,7 +242,10 @@ six devices builds its own.
 
 `DeviceManifest::validate()` reports the first violation it finds, in
 this order. Every rule below was provoked with a device file; the message
-is what the CLI printed.
+is what the CLI printed. The numbers are the order the rules were
+*added*, not the order they run: rule 15 sits between 12 and 13 because
+parking is the consequence of bounding, so it is checked as soon as every
+bound is known to be well-formed.
 
 | # | Rule | `ManifestError` | The message |
 |---|---|---|---|
@@ -256,11 +261,20 @@ is what the CLI printed.
 | 10 | every `max_write_rate_hz` key names a **writable** channel | `UnknownRateLimitChannel` | `max_write_rate_hz names 'rpm', which is not a writable channel` |
 | 11 | no `range` or limit is declared on a `bool` or `text` channel | `UnrangedKind` | `channel 'label' is Text and cannot be ranged` |
 | 12 | every writable channel with a numeric axis (`number`, or an `enum` index) has a `range` or a `channel_limits` entry | `UnenforcedWritable` | `writable channel 'rpm.target' has a numeric axis but neither a range nor a channel limit` |
-| 15 | every writable `bool`/`text` channel declares a `park` value it accepts — an estop must know where to leave it, and the safe end of a boolean is the vendor's fact (a scram parks engaged, an enable parks off) | `UnparkableWritable` | `writable Bool channel 'door.lock' declares no park value an abort could leave it at` |
+| 15 | every writable channel has a value an estop may honestly leave it at: the bound supplies the floor (`range`, or the `channel_limits` entry where there is no range), a kind with no numeric axis must declare `park`, and a park the channel's own envelope would refuse — `range: [0, 10]` with `park: 9999.0`, or an enum floor that is not an exact index — is refused rather than truncated | `UnparkableWritable` | `writable Bool channel 'door.lock' has no park value its own envelope accepts (declare a park inside its range and limit, or bound the channel)` |
 | 13 | no channel is `destructive` while `destructive_requires_grant` is `false` | `DestructiveUnguarded` | `destructive channel 'rpm.target' exists but destructive_requires_grant is false` |
 | 14 | a channel's `channel_limits` entry sits inside its `range` | `LimitOutsideRange` | `channel 'rpm.target' declares a channel limit outside its range` |
 
 Every rule above was provoked with a device file to produce its message.
+Rule 12 bounds the **numeric axis** of an enum, which is its index. The
+other spelling of an enum value — a name, written as `Str` — is checked
+against the channel's kind and nothing else, because the manifest format
+has no variant set to check it against (A-11): an enum channel declared
+`range: [0, 3]` still accepts `Str("WRECK")`. A device that must take only
+`low`/`med`/`high` enforces that itself; this envelope cannot, and does not
+claim to. Rule 15 is the parking consequence of rules 12 and 14: a channel
+bounded on either axis parks at that bound's floor, so no writable channel
+survives an estop at a value a command write could not have put there.
 One half of rules 6 and 7 — a non-finite bound — cannot be reached from
 JSON (JSON has no spelling for NaN or infinity, so such a file fails to
 parse before validation); it is reachable from Rust and covered there.
