@@ -207,6 +207,7 @@ impl QuiltDeviceProfile {
                 writable: c.kind == SheetCellKind::Io,
                 range: c.range,
                 destructive: c.destructive,
+                kind: ChannelKind::of(&c.value),
             };
             if let Some(range) = c.range {
                 limits.insert(name.clone(), range);

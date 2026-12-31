@@ -64,7 +64,7 @@ impl MockDevice {
     /// 1. latched? → `Aborted`
     /// 2. channel exists and is writable? → `Unknown`
     /// 3. value is sane for the channel? → `BadValue` (non-finite numbers;
-    ///    non-numeric values on channels that declare a range or limit)
+    ///    values of the wrong [`ChannelKind`])
     /// 4. inside the declared range / enforced limit / write rate? →
     ///    `SafetyViolation`
     /// 5. destructive and ungranted? → `GrantRequired`
@@ -85,7 +85,6 @@ impl MockDevice {
             .find(|c| c.name == channel)
             .ok_or_else(|| MhsError::Unknown(key.clone()))?;
         let limit = self.manifest.safety.channel_limits.get(channel);
-        let numeric = value.as_f64();
         if let MhsValue::Float(v) = value {
             if !v.is_finite() {
                 return Err(MhsError::BadValue(format!(
@@ -93,11 +92,16 @@ impl MockDevice {
                 )));
             }
         }
-        if (ch.range.is_some() || limit.is_some()) && numeric.is_none() {
+        if !ch.kind.accepts(value) {
             return Err(MhsError::BadValue(format!(
-                "{key}: channel is numeric (declared range or limit), got {value:?}"
+                "{key}: channel is {:?}, got {value:?}",
+                ch.kind
             )));
         }
+        // Range and limit apply to the numeric view: numbers, and the
+        // index form of an enum value. An enum written by name is not
+        // range-checked (names are checked against nothing yet — A-11).
+        let numeric = value.as_f64();
         if let (Some(v), Some(range)) = (numeric, ch.range) {
             if !(range.0..=range.1).contains(&v) {
                 return Err(MhsError::SafetyViolation(
@@ -469,12 +473,12 @@ pub fn mock_arm() -> DeviceManifest {
             "gripper.cmd 1.0 is a hard close: samples may be crushed. Treat as destructive.".into(),
         ],
         readable: vec![
-            Channel { name: "joint1.angle".into(), unit: Some("deg".into()), writable: false, range: Some((-90.0, 90.0)), destructive: false },
-            Channel { name: "load.cell".into(), unit: Some("kg".into()), writable: false, range: Some((0.0, 5.0)), destructive: false },
+            Channel { name: "joint1.angle".into(), unit: Some("deg".into()), writable: false, range: Some((-90.0, 90.0)), destructive: false, ..Default::default() },
+            Channel { name: "load.cell".into(), unit: Some("kg".into()), writable: false, range: Some((0.0, 5.0)), destructive: false, ..Default::default() },
         ],
         writable: vec![
-            Channel { name: "joint1.target".into(), unit: Some("deg".into()), writable: true, range: Some((-90.0, 90.0)), destructive: false },
-            Channel { name: "gripper.cmd".into(), unit: Some("frac".into()), writable: true, range: Some((0.0, 1.0)), destructive: true },
+            Channel { name: "joint1.target".into(), unit: Some("deg".into()), writable: true, range: Some((-90.0, 90.0)), destructive: false, ..Default::default() },
+            Channel { name: "gripper.cmd".into(), unit: Some("frac".into()), writable: true, range: Some((0.0, 1.0)), destructive: true, ..Default::default() },
         ],
         safety: SafetyEnvelope { channel_limits, max_write_rate_hz, destructive_requires_grant: true, abort_supported: true },
         transport: "mock".into(),
@@ -507,11 +511,11 @@ pub fn mock_thermal() -> DeviceManifest {
             "Water bath, 2 L. Boils dry above 100 degC setpoint — never command above 95 for unattended runs.".into(),
         ],
         readable: vec![
-            Channel { name: "bath.temperature".into(), unit: Some("degC".into()), writable: false, range: Some((0.0, 100.0)), destructive: false },
+            Channel { name: "bath.temperature".into(), unit: Some("degC".into()), writable: false, range: Some((0.0, 100.0)), destructive: false, ..Default::default() },
         ],
         writable: vec![
-            Channel { name: "bath.setpoint".into(), unit: Some("degC".into()), writable: true, range: Some((0.0, 100.0)), destructive: false },
-            Channel { name: "pump.duty".into(), unit: Some("%".into()), writable: true, range: Some((0.0, 100.0)), destructive: false },
+            Channel { name: "bath.setpoint".into(), unit: Some("degC".into()), writable: true, range: Some((0.0, 100.0)), destructive: false, ..Default::default() },
+            Channel { name: "pump.duty".into(), unit: Some("%".into()), writable: true, range: Some((0.0, 100.0)), destructive: false, ..Default::default() },
         ],
         safety: SafetyEnvelope { channel_limits, max_write_rate_hz: BTreeMap::new(), destructive_requires_grant: true, abort_supported: true },
         transport: "mock".into(),
@@ -560,15 +564,15 @@ pub fn mock_incubator() -> DeviceManifest {
             "CO2 is supplied from a tank; a low tank is observable as drift in chamber.co2 toward room air (~0.04%).".into(),
         ],
         readable: vec![
-            Channel { name: "chamber.temperature".into(), unit: Some("degC".into()), writable: false, range: Some((5.0, 50.0)), destructive: false },
-            Channel { name: "chamber.co2".into(), unit: Some("pct".into()), writable: false, range: Some((0.0, 20.0)), destructive: false },
-            Channel { name: "chamber.humidity".into(), unit: Some("pct".into()), writable: false, range: Some((0.0, 100.0)), destructive: false },
+            Channel { name: "chamber.temperature".into(), unit: Some("degC".into()), writable: false, range: Some((5.0, 50.0)), destructive: false, ..Default::default() },
+            Channel { name: "chamber.co2".into(), unit: Some("pct".into()), writable: false, range: Some((0.0, 20.0)), destructive: false, ..Default::default() },
+            Channel { name: "chamber.humidity".into(), unit: Some("pct".into()), writable: false, range: Some((0.0, 100.0)), destructive: false, ..Default::default() },
         ],
         writable: vec![
-            Channel { name: "chamber.setpoint".into(), unit: Some("degC".into()), writable: true, range: Some((5.0, 50.0)), destructive: false },
-            Channel { name: "chamber.co2_setpoint".into(), unit: Some("pct".into()), writable: true, range: Some((0.0, 20.0)), destructive: false },
-            Channel { name: "chamber.humidity_setpoint".into(), unit: Some("pct".into()), writable: true, range: Some((60.0, 100.0)), destructive: false },
-            Channel { name: "door.lock".into(), unit: Some("bool".into()), writable: true, range: Some((0.0, 1.0)), destructive: true },
+            Channel { name: "chamber.setpoint".into(), unit: Some("degC".into()), writable: true, range: Some((5.0, 50.0)), destructive: false, ..Default::default() },
+            Channel { name: "chamber.co2_setpoint".into(), unit: Some("pct".into()), writable: true, range: Some((0.0, 20.0)), destructive: false, ..Default::default() },
+            Channel { name: "chamber.humidity_setpoint".into(), unit: Some("pct".into()), writable: true, range: Some((60.0, 100.0)), destructive: false, ..Default::default() },
+            Channel { name: "door.lock".into(), unit: Some("bool".into()), writable: true, range: Some((0.0, 1.0)), destructive: true, ..Default::default() },
         ],
         safety: SafetyEnvelope { channel_limits, max_write_rate_hz, destructive_requires_grant: true, abort_supported: true },
         transport: "mock".into(),
@@ -618,17 +622,17 @@ pub fn mock_microscope() -> DeviceManifest {
             "Stage moves are NOT destructive; a misplaced target is just slow. Camera gain > 50 saturates in low-light; keep ≤ 30 for live imaging.".into(),
         ],
         readable: vec![
-            Channel { name: "stage.x".into(), unit: Some("mm".into()), writable: false, range: Some((-100.0, 100.0)), destructive: false },
-            Channel { name: "stage.y".into(), unit: Some("mm".into()), writable: false, range: Some((-75.0, 75.0)), destructive: false },
-            Channel { name: "objective.z".into(), unit: Some("mm".into()), writable: false, range: Some((-2.0, 2.0)), destructive: false },
-            Channel { name: "camera.intensity".into(), unit: Some("counts".into()), writable: false, range: Some((0.0, 65535.0)), destructive: false },
+            Channel { name: "stage.x".into(), unit: Some("mm".into()), writable: false, range: Some((-100.0, 100.0)), destructive: false, ..Default::default() },
+            Channel { name: "stage.y".into(), unit: Some("mm".into()), writable: false, range: Some((-75.0, 75.0)), destructive: false, ..Default::default() },
+            Channel { name: "objective.z".into(), unit: Some("mm".into()), writable: false, range: Some((-2.0, 2.0)), destructive: false, ..Default::default() },
+            Channel { name: "camera.intensity".into(), unit: Some("counts".into()), writable: false, range: Some((0.0, 65535.0)), destructive: false, ..Default::default() },
         ],
         writable: vec![
-            Channel { name: "stage.x_target".into(), unit: Some("mm".into()), writable: true, range: Some((-100.0, 100.0)), destructive: false },
-            Channel { name: "stage.y_target".into(), unit: Some("mm".into()), writable: true, range: Some((-75.0, 75.0)), destructive: false },
-            Channel { name: "objective.z_target".into(), unit: Some("mm".into()), writable: true, range: Some((-2.0, 2.0)), destructive: false },
-            Channel { name: "camera.exposure_ms".into(), unit: Some("ms".into()), writable: true, range: Some((0.1, 5000.0)), destructive: false },
-            Channel { name: "camera.gain".into(), unit: Some("frac".into()), writable: true, range: Some((1.0, 100.0)), destructive: false },
+            Channel { name: "stage.x_target".into(), unit: Some("mm".into()), writable: true, range: Some((-100.0, 100.0)), destructive: false, ..Default::default() },
+            Channel { name: "stage.y_target".into(), unit: Some("mm".into()), writable: true, range: Some((-75.0, 75.0)), destructive: false, ..Default::default() },
+            Channel { name: "objective.z_target".into(), unit: Some("mm".into()), writable: true, range: Some((-2.0, 2.0)), destructive: false, ..Default::default() },
+            Channel { name: "camera.exposure_ms".into(), unit: Some("ms".into()), writable: true, range: Some((0.1, 5000.0)), destructive: false, ..Default::default() },
+            Channel { name: "camera.gain".into(), unit: Some("frac".into()), writable: true, range: Some((1.0, 100.0)), destructive: false, ..Default::default() },
         ],
         safety: SafetyEnvelope { channel_limits, max_write_rate_hz, destructive_requires_grant: true, abort_supported: true },
         transport: "mock".into(),
@@ -676,18 +680,18 @@ pub fn mock_plate_handler() -> DeviceManifest {
             "Plate.holder 0=empty, 1=source, 2=destination. Switching mid-protocol is destructive; abort first.".into(),
         ],
         readable: vec![
-            Channel { name: "arm.x".into(), unit: Some("mm".into()), writable: false, range: Some((0.0, 300.0)), destructive: false },
-            Channel { name: "arm.y".into(), unit: Some("mm".into()), writable: false, range: Some((0.0, 200.0)), destructive: false },
-            Channel { name: "arm.z".into(), unit: Some("mm".into()), writable: false, range: Some((0.0, 100.0)), destructive: false },
-            Channel { name: "pipette.volume_ul".into(), unit: Some("uL".into()), writable: false, range: Some((0.0, 200.0)), destructive: false },
-            Channel { name: "plate.holder".into(), unit: Some("enum".into()), writable: false, range: Some((0.0, 2.0)), destructive: false },
+            Channel { name: "arm.x".into(), unit: Some("mm".into()), writable: false, range: Some((0.0, 300.0)), destructive: false, ..Default::default() },
+            Channel { name: "arm.y".into(), unit: Some("mm".into()), writable: false, range: Some((0.0, 200.0)), destructive: false, ..Default::default() },
+            Channel { name: "arm.z".into(), unit: Some("mm".into()), writable: false, range: Some((0.0, 100.0)), destructive: false, ..Default::default() },
+            Channel { name: "pipette.volume_ul".into(), unit: Some("uL".into()), writable: false, range: Some((0.0, 200.0)), destructive: false, ..Default::default() },
+            Channel { name: "plate.holder".into(), unit: Some("enum".into()), writable: false, range: Some((0.0, 2.0)), destructive: false, ..Default::default() },
         ],
         writable: vec![
-            Channel { name: "arm.x_target".into(), unit: Some("mm".into()), writable: true, range: Some((0.0, 300.0)), destructive: false },
-            Channel { name: "arm.y_target".into(), unit: Some("mm".into()), writable: true, range: Some((0.0, 200.0)), destructive: false },
-            Channel { name: "arm.z_target".into(), unit: Some("mm".into()), writable: true, range: Some((0.0, 100.0)), destructive: false },
-            Channel { name: "pipette.volume_ul_target".into(), unit: Some("uL".into()), writable: true, range: Some((0.0, 200.0)), destructive: true },
-            Channel { name: "plate.holder".into(), unit: Some("enum".into()), writable: true, range: Some((0.0, 2.0)), destructive: true },
+            Channel { name: "arm.x_target".into(), unit: Some("mm".into()), writable: true, range: Some((0.0, 300.0)), destructive: false, ..Default::default() },
+            Channel { name: "arm.y_target".into(), unit: Some("mm".into()), writable: true, range: Some((0.0, 200.0)), destructive: false, ..Default::default() },
+            Channel { name: "arm.z_target".into(), unit: Some("mm".into()), writable: true, range: Some((0.0, 100.0)), destructive: false, ..Default::default() },
+            Channel { name: "pipette.volume_ul_target".into(), unit: Some("uL".into()), writable: true, range: Some((0.0, 200.0)), destructive: true, ..Default::default() },
+            Channel { name: "plate.holder".into(), unit: Some("enum".into()), writable: true, range: Some((0.0, 2.0)), destructive: true, ..Default::default() },
         ],
         safety: SafetyEnvelope { channel_limits, max_write_rate_hz, destructive_requires_grant: true, abort_supported: true },
         transport: "mock".into(),
@@ -737,13 +741,13 @@ pub fn mock_laser() -> DeviceManifest {
             "Press cites 99.3% autonomous relock at QuEra (F12). Controller's job: detect & shed, not relock.".into(),
         ],
         readable: vec![
-            Channel { name: "lock.error_hz".into(), unit: Some("Hz".into()), writable: false, range: Some((-500.0, 500.0)), destructive: false },
-            Channel { name: "lock.state".into(), unit: Some("enum".into()), writable: false, range: Some((0.0, 2.0)), destructive: false },
-            Channel { name: "piezo.voltage".into(), unit: Some("V".into()), writable: false, range: Some((0.0, 150.0)), destructive: false },
+            Channel { name: "lock.error_hz".into(), unit: Some("Hz".into()), writable: false, range: Some((-500.0, 500.0)), destructive: false, ..Default::default() },
+            Channel { name: "lock.state".into(), unit: Some("enum".into()), writable: false, range: Some((0.0, 2.0)), destructive: false, ..Default::default() },
+            Channel { name: "piezo.voltage".into(), unit: Some("V".into()), writable: false, range: Some((0.0, 150.0)), destructive: false, ..Default::default() },
         ],
         writable: vec![
-            Channel { name: "piezo.target".into(), unit: Some("V".into()), writable: true, range: Some((0.0, 150.0)), destructive: false },
-            Channel { name: "current.ma_target".into(), unit: Some("mA".into()), writable: true, range: Some((0.0, 500.0)), destructive: false },
+            Channel { name: "piezo.target".into(), unit: Some("V".into()), writable: true, range: Some((0.0, 150.0)), destructive: false, ..Default::default() },
+            Channel { name: "current.ma_target".into(), unit: Some("mA".into()), writable: true, range: Some((0.0, 500.0)), destructive: false, ..Default::default() },
         ],
         safety: SafetyEnvelope { channel_limits, max_write_rate_hz, destructive_requires_grant: false, abort_supported: true },
         transport: "mock".into(),

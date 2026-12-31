@@ -34,10 +34,66 @@ impl MhsValue {
 /// A stable device identifier, e.g. `mock-arm-01`.
 pub type DeviceId = String;
 
+/// What kind of value a channel accepts. This is the vocabulary the
+/// device uses to refuse a value of the wrong shape — a setpoint that
+/// accepts `Str("hot")` has no envelope at all. Assumption A-1: the real
+/// spec's reference file will carry its own type vocabulary; this is the
+/// least-commitment version of it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    /// A number (`Int` or `Float`). May declare a `range` and/or a
+    /// channel limit; validation requires at least one of the two on
+    /// every writable number channel.
+    #[default]
+    Number,
+    /// A boolean (`Bool`). Shutter open/closed, scram, enable.
+    Bool,
+    /// Free text (`Str`). Sample IDs, log lines, operator notes.
+    Text,
+    /// One of a fixed set of values, written as `Int` (index) or `Str`
+    /// (name). Objective position, plate-slot selection. May declare a
+    /// `range` to bound the index.
+    Enum,
+}
+
+impl ChannelKind {
+    /// The kind of a value: `Int`/`Float` → `Number`, `Bool` → `Bool`,
+    /// `Str` → `Text`, `Null` → `Number` (nothing to infer from).
+    pub fn of(value: &MhsValue) -> Self {
+        match value {
+            MhsValue::Bool(_) => ChannelKind::Bool,
+            MhsValue::Str(_) => ChannelKind::Text,
+            _ => ChannelKind::Number,
+        }
+    }
+
+    /// Does `value` have the shape this kind accepts? Shape only — the
+    /// envelope (range, limit, rate) is checked separately.
+    pub fn accepts(&self, value: &MhsValue) -> bool {
+        match self {
+            ChannelKind::Number => matches!(value, MhsValue::Int(_) | MhsValue::Float(_)),
+            ChannelKind::Bool => matches!(value, MhsValue::Bool(_)),
+            ChannelKind::Text => matches!(value, MhsValue::Str(_)),
+            ChannelKind::Enum => matches!(value, MhsValue::Int(_) | MhsValue::Str(_)),
+        }
+    }
+
+    /// May a channel of this kind carry a `range` or a channel limit?
+    pub fn is_ranged(&self) -> bool {
+        matches!(self, ChannelKind::Number | ChannelKind::Enum)
+    }
+}
+
 /// A channel on a device — the addressable read/write surface.
 /// Press names read ("get temperature") and write ("set temperature") as the
 /// core primitives; a device offers named channels for each.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+///
+/// `Default` is a `Number` channel with no name — meant only as a base for
+/// `Channel { name, .., ..Default::default() }` literals.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Channel {
     /// Channel name, e.g. `bath.setpoint`, `joint1.target`.
     pub name: String,
@@ -56,6 +112,11 @@ pub struct Channel {
     /// no destructive ops without explicit grant).
     #[serde(default)]
     pub destructive: bool,
+    /// The shape of value this channel accepts. Defaults to
+    /// [`ChannelKind::Number`] so manifests written before this field
+    /// existed keep their meaning.
+    #[serde(default)]
+    pub kind: ChannelKind,
 }
 
 /// Safety envelope a device declares and enforces. The announcement says the

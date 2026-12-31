@@ -52,7 +52,7 @@
   },
   "definitions": {
     "Channel": {
-      "description": "A channel on a device — the addressable read/write surface. Press names read (\"get temperature\") and write (\"set temperature\") as the core primitives; a device offers named channels for each.",
+      "description": "A channel on a device — the addressable read/write surface. Press names read (\"get temperature\") and write (\"set temperature\") as the core primitives; a device offers named channels for each.\n\n`Default` is a `Number` channel with no name — meant only as a base for `Channel { name, .., ..Default::default() }` literals.",
       "type": "object",
       "required": [
         "name",
@@ -63,6 +63,15 @@
           "description": "True if writing this channel is destructive / irreversible. Destructive channels require an explicit grant (our forking rule: no destructive ops without explicit grant).",
           "default": false,
           "type": "boolean"
+        },
+        "kind": {
+          "description": "The shape of value this channel accepts. Defaults to [`ChannelKind::Number`] so manifests written before this field existed keep their meaning.",
+          "default": "number",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ChannelKind"
+            }
+          ]
         },
         "name": {
           "description": "Channel name, e.g. `bath.setpoint`, `joint1.target`.",
@@ -99,6 +108,39 @@
           "type": "boolean"
         }
       }
+    },
+    "ChannelKind": {
+      "description": "What kind of value a channel accepts. This is the vocabulary the device uses to refuse a value of the wrong shape — a setpoint that accepts `Str(\"hot\")` has no envelope at all. Assumption A-1: the real spec's reference file will carry its own type vocabulary; this is the least-commitment version of it.",
+      "oneOf": [
+        {
+          "description": "A number (`Int` or `Float`). May declare a `range` and/or a channel limit; validation requires at least one of the two on every writable number channel.",
+          "type": "string",
+          "enum": [
+            "number"
+          ]
+        },
+        {
+          "description": "A boolean (`Bool`). Shutter open/closed, scram, enable.",
+          "type": "string",
+          "enum": [
+            "bool"
+          ]
+        },
+        {
+          "description": "Free text (`Str`). Sample IDs, log lines, operator notes.",
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        },
+        {
+          "description": "One of a fixed set of values, written as `Int` (index) or `Str` (name). Objective position, plate-slot selection. May declare a `range` to bound the index.",
+          "type": "string",
+          "enum": [
+            "enum"
+          ]
+        }
+      ]
     },
     "SafetyEnvelope": {
       "description": "Safety envelope a device declares and enforces. The announcement says the MHS driver produces a reference file describing \"what it can measure, what can be adjusted, and what safety limits will be enforced\" — this is our concretization of that sentence.",
