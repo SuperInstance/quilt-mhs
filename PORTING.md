@@ -77,8 +77,9 @@ FORGET — interlocks are forgettable state, not ambient permission.
 
 ## The conformance-test contract
 
-`mhs::conformance::run_conformance(&mut dyn MhsClient)` runs C1..C9 against
-*any* implementation:
+`mhs::conformance::run_conformance(&mut dyn MhsClient)` runs C1..C17
+against *any* implementation (the module's doc comment is the source of
+truth for the list):
 
 - C1 discovery returns devices
 - C2 manifest declares channels + enforced limits
@@ -91,10 +92,21 @@ FORGET — interlocks are forgettable state, not ambient permission.
 - C7 chained program (code file) completes
 - C8 (assumption A-6) abort latches against further writes
 - C9 (assumption A-9) abort parks writable channels at the range floor
+- C10 a program with a bad step does not complete
+- C11 writing a second device leaves the first untouched
+- C12 the receipt reports exactly the steps that ran
+- C13 (A-8) read timestamps never go backward
+- C14 (A-7) destructive channels are grant-gated — and a grant on one
+  device never unlocks another
+- C15 (A-2) write-rate limits are enforced
+- C16 numeric channels refuse strings and NaN
+- C17 non-finite ticks are refused
 
 Checks tagged as assumptions are reported separately (`core_passes` ignores
 them) so a real SDK can disagree with an *assumption* without failing the
-core contract. This is quilt-rust's compat pattern (one contract, golden
+core contract. A transport that genuinely cannot exercise a check reports
+it as **skipped** with the reason; a skip is never a pass, and
+`mhs::conformance::report` prints the whole table for reading. This is quilt-rust's compat pattern (one contract, golden
 tests, many substrates) applied at the machine boundary.
 
 **Your port is done when:** `run_conformance(&mut YourClient)` passes core
@@ -133,8 +145,8 @@ MCP tool-calls instead of SDK calls. The adapter never knows.
 
 Same story, smaller stakes. Implement `MhsClient` over your system's API
 (conformance suite green ⇒ you're compatible with everything above the
-port), or implement the device side (`QuiltDeviceProfile`'s five-method
-surface: define/set/get/tick + manifest) to *expose* your system as an
+port), or implement the device side (`QuiltDeviceProfile`'s surface:
+define/set/get/tick on a `SheetRuntime` + `build_manifest`) to *expose* your system as an
 MHS-addressable substrate. Intra-quilt (sheets driving sheets through the
 enforced seam) and inter-quilt (two runtimes federation-testing each other)
 come along for free — `tests/federation.rs` is the executable spec.

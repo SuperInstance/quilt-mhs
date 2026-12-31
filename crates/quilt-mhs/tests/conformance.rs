@@ -88,8 +88,8 @@ fn quilt_device_profile_passes_conformance() {
     let skipped = results.iter().filter(|r| r.skipped).count();
     assert_eq!(
         skipped,
-        2,
-        "exactly C11 and C15 skip:\n{}",
+        3,
+        "exactly C11, C14 and C15 skip:\n{}",
         report(&results)
     );
     for r in results.iter().filter(|r| r.skipped) {
@@ -100,10 +100,12 @@ fn quilt_device_profile_passes_conformance() {
         );
     }
 
-    // The grant check ran against the profile's Bool scram channel.
+    // The grant check exercised the profile's Bool scram channel, and says
+    // honestly that isolation across channels/devices was not exercisable
+    // on a single-destructive-channel device.
     let c14 = find(&results, "C14");
     assert!(
-        c14.passed && c14.detail.contains("engine.scram"),
+        c14.skipped && c14.detail.contains("engine.scram"),
         "{}",
         c14.detail
     );
@@ -473,11 +475,13 @@ fn conformance_report_is_human_readable() {
         .find(|l| l.starts_with("C15 "))
         .expect("C15 row");
     assert!(c15.contains("SKIP(A)"), "{c15}");
-    assert!(text.ends_with("15 passed, 0 failed, 2 skipped\n"), "{text}");
+    assert!(text.ends_with("14 passed, 0 failed, 3 skipped\n"), "{text}");
 
-    // A failure is visible as FAIL, in the core block. The clamping
-    // transport also has no `poll` and no grant surface, so the checks
-    // that need them skip — each with its reason — rather than passing.
+    // Failures are visible as FAIL, in the core block. The clamping
+    // transport fails C5 on the swept channels, and C10/C12 because its
+    // "bad" program step gets clamped into range and completes. It also
+    // has no `poll` and no grant surface, so the checks that need them
+    // skip — each with its reason — rather than passing.
     let lying = run_conformance(&mut LyingClient {
         inner: MockMHS::new(),
     });
@@ -486,7 +490,7 @@ fn conformance_report_is_human_readable() {
     assert!(c5.contains(" FAIL "), "{c5}");
     let skipped: Vec<&str> = lying.iter().filter(|r| r.skipped).map(|r| r.id).collect();
     assert_eq!(skipped, ["C11", "C14", "C15", "C17"], "{text}");
-    assert!(text.ends_with("12 passed, 1 failed, 4 skipped\n"), "{text}");
+    assert!(text.ends_with("10 passed, 3 failed, 4 skipped\n"), "{text}");
 }
 
 #[test]
@@ -508,10 +512,24 @@ fn a_skip_is_only_acceptable_with_a_reason() {
 
     let reasoned = CheckResult {
         detail: "poll is unsupported on this transport".to_string(),
-        ..bare
+        ..bare.clone()
     };
-    assert!(core_passes(one(&reasoned)));
-    assert!(all_pass(one(&reasoned)));
+    // A reasoned skip is acceptable next to checks that ran and passed…
+    let ran = vec![
+        CheckResult {
+            passed: true,
+            skipped: false,
+            detail: "ran".into(),
+            ..bare.clone()
+        },
+        reasoned.clone(),
+    ];
+    assert!(core_passes(&ran));
+    assert!(all_pass(&ran));
+    // …but a report in which nothing ran is not a pass, however reasoned
+    // the skips are: it is evidence of nothing.
+    assert!(!core_passes(one(&reasoned)));
+    assert!(!all_pass(one(&reasoned)));
     // …and a skip still does not count as a pass in its own right.
     assert!(!reasoned.passed);
 
@@ -528,8 +546,17 @@ fn a_skip_is_only_acceptable_with_a_reason() {
         assumption: true,
         skipped: false,
     };
-    assert!(core_passes(one(&assumption_failed)));
-    assert!(!all_pass(one(&assumption_failed)));
+    let with_core = vec![
+        CheckResult {
+            passed: true,
+            skipped: false,
+            detail: "ran".into(),
+            ..bare.clone()
+        },
+        assumption_failed.clone(),
+    ];
+    assert!(core_passes(&with_core));
+    assert!(!all_pass(&with_core));
 }
 
 #[test]

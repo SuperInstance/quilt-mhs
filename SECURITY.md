@@ -44,8 +44,12 @@ working through the trait cannot clear its own abort. An agent *can*
 cause an abort — by calling `abort`, by sending a program with a rejected
 step on `MockMHS` or over a `FederationLink`, or by a controller
 forgetting the last grant holder on a device — which is the safe
-direction. On abort, ranged writable channels are parked at the low end
-of their range (assumption A-9).
+direction. On abort, ranged writable channels are parked at their park
+value (assumption A-9): zero when the range contains zero — a joint
+rests at 0°, it is not commanded to its negative limit — otherwise the
+range floor. An abort also drops every grant on the device, and a grant
+cannot be taken while the device is latched (A-13): interlocks are
+re-earned after an operator clears the latch, never inherited through it.
 
 **Grants are explicit, shared, and torn down by FORGET.** A channel marked
 `destructive: true` cannot be written unless a grant is held for it
@@ -59,14 +63,13 @@ MHS's). At the transport a grant is simply held or not held per
 `(device, channel)`; the transport does not track holders, and a grant on
 a channel that is not destructive has no effect.
 
-**Known grant gap on `MockMHS`.** The mock keeps its transport-level grant
-records across an abort, and the controller does not call
-`release_grant` on the transport when it forgets a holder. A stale grant
-is inert while the device is latched, but after an operator calls
-`MockMHS::clear_abort` the destructive channel is writable again without
-a new grant having been requested. Treat `clear_abort` as a full operator
-reset and re-establish grants deliberately. (`QuiltDeviceProfile` does
-not have this gap: its abort clears the grant set.)
+**Grant teardown is end to end.** When the controller forgets the last
+holder of a grant, it calls `release_grant` on the transport *before* it
+aborts the device, and the abort drops every other grant on that device
+at the transport too; the controller's `interlocks()` view is updated to
+match. A transport error during that teardown leaves the grant records
+intact so the FORGET can be retried. `clear_abort` is a full operator
+reset of the interlocks on both `MockMHS` and `QuiltDeviceProfile`.
 
 **The code is safe Rust.** `#![forbid(unsafe_code)]` is enforced at the
 crate root. The dependency tree is `serde`, `serde_json` and `schemars`;

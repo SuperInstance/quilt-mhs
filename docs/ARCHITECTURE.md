@@ -144,21 +144,11 @@ transport's abort policy (assumption A-5): `MockMHS` latches every device
 named in the program, and `FederationLink` latches the device whose step
 was rejected.
 
-**Known deviations on the substrate side.** Two places where
-`QuiltDeviceProfile` does not yet match the mock:
-
-- *Range after interlock.* `QuiltDeviceProfile::write` applies steps 1–4
-  in the order above, then checks the interlock (6) *before* the contract
-  range (5), because the range is enforced inside `SheetRuntime::set`,
-  which runs last. An out-of-range write to a destructive ranged cell on a
-  quilt sheet therefore reports `GrantRequired` rather than
-  `SafetyViolation`. The demo sheet has no destructive ranged cell, so no
-  shipped test exercises this case.
-- *Programs do not latch.* `QuiltDeviceProfile::run_program` stops at the
-  first rejected step and returns `completed: false` with the reason, but
-  does not abort the profile itself. The same program sent through a
-  `FederationLink` does latch, because the link aborts the remote on
-  rejection.
+**The substrate side matches the mock.** `QuiltDeviceProfile::write`
+applies the steps above in the same order (the contract range is checked
+before the interlock), a rejected program step latches the sheet, abort
+is first-out and parks IO cells at their park value, and no grant
+survives a latch or an operator's clear.
 
 ## Value kinds
 

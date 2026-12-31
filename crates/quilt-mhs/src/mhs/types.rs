@@ -260,6 +260,55 @@ pub struct DeviceManifest {
     pub transport: String,
 }
 
+impl Channel {
+    /// The value an abort parks this channel at (assumption A-9), or
+    /// `None` when the channel has no range and is left as it is.
+    ///
+    /// The rule: **zero when the range contains zero, otherwise the range
+    /// floor.** A mechanism with a symmetric range — a joint that travels
+    /// ±90°, a stage centred on 0 — rests at zero; commanding it to the
+    /// negative limit on an estop is not a park, it is a move. A load whose
+    /// range starts away from zero — a heater, a pump, a laser current —
+    /// goes to its minimum.
+    pub fn park_value(&self) -> Option<f64> {
+        let (lo, hi) = self.range?;
+        if lo <= 0.0 && 0.0 <= hi {
+            Some(0.0)
+        } else {
+            Some(lo)
+        }
+    }
+
+    /// [`Self::park_value`] as an [`MhsValue`].
+    pub fn park_as_value(&self) -> Option<MhsValue> {
+        self.park_value().map(MhsValue::Float)
+    }
+
+    /// Is `value` inside the channel's declared range? `None` when the
+    /// channel declares no range. See [`interval_contains`].
+    pub fn range_contains(&self, value: &MhsValue) -> Option<bool> {
+        let (lo, hi) = self.range?;
+        Some(interval_contains(value, lo, hi))
+    }
+}
+
+/// Is a numeric value inside `[lo, hi]`? Integers are compared exactly
+/// (`i128` against the ceil/floor of the bounds), so an `Int` one past a
+/// large ceiling is refused even when its `f64` image rounds back onto the
+/// ceiling. Non-numeric values are never inside.
+pub fn interval_contains(value: &MhsValue, lo: f64, hi: f64) -> bool {
+    match value {
+        MhsValue::Int(i) => {
+            let i = i128::from(*i);
+            i >= lo.ceil() as i128 && i <= hi.floor() as i128
+        }
+        _ => value
+            .as_f64()
+            .map(|v| (lo..=hi).contains(&v))
+            .unwrap_or(false),
+    }
+}
+
 impl DeviceManifest {
     /// Check that this manifest is a *trustworthy* envelope: that every
     /// limit it declares is well-formed, points at a real channel, and
@@ -302,8 +351,24 @@ impl DeviceManifest {
         for list in [&self.readable, &self.writable] {
             let mut seen: BTreeSet<&str> = BTreeSet::new();
             for ch in list {
+                if ch.name.trim().is_empty() {
+                    return Err(ManifestError::EmptyChannelName);
+                }
                 if !seen.insert(ch.name.as_str()) {
                     return Err(ManifestError::DuplicateChannel(ch.name.clone()));
+                }
+            }
+        }
+        // A channel listed as both readable and writable must say the same
+        // thing twice: two entries for one name with different ranges,
+        // kinds or destructive flags means an agent reading the readable
+        // list sees a different envelope than the one the device enforces.
+        for w in &self.writable {
+            if let Some(r) = self.readable.iter().find(|c| c.name == w.name) {
+                if r.range != w.range || r.kind != w.kind || r.destructive != w.destructive {
+                    return Err(ManifestError::ReadWriteMismatch {
+                        channel: w.name.clone(),
+                    });
                 }
             }
         }
@@ -441,6 +506,18 @@ pub enum ManifestError {
     /// different `destructive` flags — and the enforcement code only ever
     /// looks at the first.
     DuplicateChannel(String),
+    /// A channel has an empty (or whitespace) name. It can never be
+    /// addressed unambiguously, and a limit keyed by `""` protects
+    /// nothing while looking like a declaration.
+    EmptyChannelName,
+    /// The channel is listed in both `readable` and `writable`, but the two
+    /// entries disagree on `range`, `kind` or `destructive`. An agent reads
+    /// the readable list and sees one envelope; the device enforces the
+    /// other.
+    ReadWriteMismatch {
+        /// The channel whose two entries disagree.
+        channel: String,
+    },
     /// The channel declares `range = [lo, hi]` with `lo > hi` or a
     /// non-finite bound. The declaration reads like a limit but is not
     /// one: an inverted interval contains nothing (every write is
@@ -535,6 +612,10 @@ impl std::fmt::Display for ManifestError {
             ManifestError::EmptyDeviceId => write!(f, "device_id is empty"),
             ManifestError::EmptyTransport => write!(f, "transport is empty"),
             ManifestError::DuplicateChannel(c) => write!(f, "channel '{c}' is listed twice"),
+            ManifestError::EmptyChannelName => write!(f, "a channel has an empty name"),
+            ManifestError::ReadWriteMismatch { channel } => {
+                write!(f, "channel '{channel}' is listed as readable and writable with disagreeing entries")
+            }
             ManifestError::BadRange { channel, range } => {
                 write!(f, "channel '{channel}' has malformed range {range:?}")
             }

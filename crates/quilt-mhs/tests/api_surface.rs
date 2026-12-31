@@ -420,12 +420,16 @@ fn every_manifest_error_has_a_schema_and_a_message() {
     // The schema exists (an error report is something a tool can validate)
     let schema = serde_json::to_value(schemars::schema_for!(ManifestError)).unwrap();
     let variants = schema["oneOf"].as_array().expect("externally tagged enum");
-    assert_eq!(variants.len(), 12, "one schema arm per rule");
+    assert_eq!(variants.len(), 14, "one schema arm per rule");
     // Every variant renders something that names its subject
     let cases = [
         ManifestError::EmptyDeviceId,
         ManifestError::EmptyTransport,
         ManifestError::DuplicateChannel("c".into()),
+        ManifestError::EmptyChannelName,
+        ManifestError::ReadWriteMismatch {
+            channel: "c".into(),
+        },
         ManifestError::BadRange {
             channel: "c".into(),
             range: (1.0, 0.0),

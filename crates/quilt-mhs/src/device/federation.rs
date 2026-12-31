@@ -67,7 +67,21 @@ impl MhsClient for FederationLink {
             match remote.write(&s.device, &s.channel, s.value) {
                 Ok(_) => done += 1,
                 Err(e) => {
-                    let _ = remote.abort(&s.device, "federated program step rejected");
+                    // All-or-abort (A-5): latch the remote sheet. A step
+                    // naming a foreign device is a rejected step too — the
+                    // earlier steps must not stay applied on an unlatched
+                    // sheet — so the abort targets the remote's own id.
+                    let own = s.device.clone();
+                    let target = if remote.discover().map(|d| d.contains(&own)).unwrap_or(false) {
+                        own
+                    } else {
+                        remote
+                            .discover()
+                            .ok()
+                            .and_then(|d| d.into_iter().next())
+                            .unwrap_or(own)
+                    };
+                    let _ = remote.abort(&target, "federated program step rejected");
                     return Ok(ProgramReceipt {
                         accepted_steps: done,
                         completed: false,

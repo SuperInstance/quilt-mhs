@@ -266,7 +266,19 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         channel: &str,
         hands: &[HandId],
     ) -> MhsResult<()> {
+        // A bound cell is a claim about a channel; rebinding a live name
+        // would silently drop its links and hands (FORGET it first).
+        if self.cells.contains_key(name) {
+            return Err(MhsError::BadValue(format!(
+                "'{name}' is already bound; FORGET it before binding it to a device"
+            )));
+        }
         let manifest = self.client.manifest(device)?;
+        // A manifest that fails validation is not a weaker envelope, it is
+        // a hazard that looks like one: never bind to it.
+        manifest.validate().map_err(|e| {
+            MhsError::Transport(format!("{device} publishes an invalid manifest: {e}"))
+        })?;
         let writable = manifest.writable.iter().find(|c| c.name == channel);
         let readable = manifest.readable.iter().find(|c| c.name == channel);
         let binding = match (writable, readable) {
@@ -367,9 +379,35 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     /// destructive without grant → `GrantRequired`). The value also
     /// propagates along links until it lands on a device-bound tail —
     /// a sensor→formula→actuator chain is three cells and one write.
+    ///
+    /// Two guarantees hold when the call returns `Err`:
+    ///
+    /// - **Every local cell is put back.** A chain `deg → mid → arm`
+    ///   commanded to 250° is refused by the arm; `deg` and `mid` do not
+    ///   keep 250° — the quilt's picture of the machine never disagrees
+    ///   with the machine. Device writes that had already landed before
+    ///   the refusal are not undone (a device cannot be un-written);
+    ///   they stay in the journal as `EffectDevice` events, and no
+    ///   `Effect` event is recorded for the call.
+    /// - **Cycles terminate.** Each cell is visited at most once per call,
+    ///   so `a → b → a` sets both and returns instead of recursing forever.
     pub fn effect(&mut self, name: &str, value: MhsValue) -> MhsResult<Vec<Sample>> {
+        let before: Vec<(String, MhsValue)> = self
+            .cells
+            .iter()
+            .filter(|(_, c)| c.binding.is_none())
+            .map(|(n, c)| (n.clone(), c.value.clone()))
+            .collect();
         let mut samples = Vec::new();
-        self.effect_inner(name, &value, &mut samples)?;
+        let mut visited = BTreeSet::new();
+        if let Err(e) = self.effect_inner(name, &value, &mut samples, &mut visited) {
+            for (n, v) in before {
+                if let Some(c) = self.cells.get_mut(&n) {
+                    c.value = v;
+                }
+            }
+            return Err(e);
+        }
         self.journal.push(OpEvent::Effect {
             name: name.to_string(),
             value,
@@ -382,7 +420,13 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         name: &str,
         value: &MhsValue,
         samples: &mut Vec<Sample>,
+        visited: &mut BTreeSet<String>,
     ) -> MhsResult<()> {
+        // each cell at most once per call — cycles in the cell graph are
+        // legal, infinite loops are not
+        if !visited.insert(name.to_string()) {
+            return Ok(());
+        }
         let Some(cell) = self.cells.get(name) else {
             return Err(MhsError::Unknown(name.to_string()));
         };
@@ -411,8 +455,6 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
                 cell.value = value.clone();
             }
         }
-        // propagate along links (each at most once per call — cycles in
-        // the cell graph are legal, infinite loops are not)
         let links: Vec<String> = self
             .cells
             .get(name)
@@ -426,7 +468,7 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
                     .unwrap_or(false)
                     || c.binding.is_none()
                 {
-                    self.effect_inner(&l, value, samples)?;
+                    self.effect_inner(&l, value, samples, visited)?;
                 }
             }
         }
@@ -483,11 +525,17 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(MhsError::NotMonotonic);
         }
+        // Drain the transport first. A transport WITH a loop step that
+        // refuses this dt (its clock would overflow, say) must not leave
+        // the quilt clock advanced past a machine that stood still; one
+        // WITHOUT a loop step (real async devices) reports `Transport` and
+        // monotonic local time still holds on its own.
+        if let Err(e) = self.client.poll(dt) {
+            if !matches!(e, MhsError::Transport(_)) {
+                return Err(e);
+            }
+        }
         self.clock += dt;
-        // drain the transport; transports without a loop step (real
-        // async devices) simply don't implement poll — monotonic local
-        // time still holds.
-        let _ = self.client.poll(dt);
         self.journal.push(OpEvent::Tick { dt, t: self.clock });
         Ok(self.clock)
     }
@@ -496,8 +544,15 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
 
     /// Hold an interlock grant for a destructive channel, attributed to a
     /// cell. This is the "explicit grant" half of the forking rule: no
-    /// destructive op without one.
+    /// destructive op without one. The holder must be a live cell: a
+    /// grant attributed to a name that is not a cell could never be
+    /// FORGOTTEN, and the teardown would never fire.
     pub fn grant(&mut self, held_by: &str, device: &DeviceId, channel: &str) -> MhsResult<()> {
+        if !self.cells.contains_key(held_by) {
+            return Err(MhsError::Unknown(format!(
+                "'{held_by}' is not a cell; a grant must be held by a live cell so FORGET can release it"
+            )));
+        }
         self.client.hold_grant(device, channel)?;
         self.grants
             .entry((device.clone(), channel.to_string()))
@@ -520,11 +575,17 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     // ---- FORGET ----------------------------------------------------------
 
     /// FORGET: remove a cell and every trace the laws can see — its
-    /// links, inbound links, and its grants. Safety default: when the
-    /// last grant-holding cell for a device is forgotten, the adapter
-    /// ABORTS that device (parks it) before releasing. Interlocks are
-    /// first-class forgettable state; forgetting them tears the machine
-    /// down safely (FORGET_completeness — see tests).
+    /// links, inbound links, and its grants. Safety default: when this
+    /// cell was the last holder of a grant on `(device, channel)`, the
+    /// adapter releases that grant at the transport and ABORTS the device
+    /// (parks it) — and because an abort drops every grant on the device
+    /// (A-13), the adapter's records of the device's other grants go too.
+    /// Interlocks are first-class forgettable state; forgetting them
+    /// tears the machine down safely (FORGET_completeness — see tests).
+    ///
+    /// If the transport refuses the release or the abort, the cell and
+    /// its grant records are left exactly as they were, so the call can
+    /// be retried.
     pub fn forget(&mut self, name: &str) -> MhsResult<ForgetReceipt> {
         let Some(cell) = self.cells.get(name) else {
             return Err(MhsError::Unknown(name.to_string()));
@@ -545,7 +606,10 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
         }
 
         // 3. release grants held by this cell; abort devices whose last
-        //    holder just left
+        //    holder just left. The transport is told BEFORE the
+        //    bookkeeping changes, so a transport error leaves the grant
+        //    intact and a retried FORGET tears it down instead of
+        //    finding nothing left to tear down.
         let held: Vec<(DeviceId, String)> = self
             .grants
             .iter()
@@ -553,32 +617,56 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
             .map(|((d, c), _)| (d.clone(), c.clone()))
             .collect();
         for (device, channel) in &held {
-            let holders = self
+            let remaining = self
                 .grants
-                .get_mut(&(device.clone(), channel.clone()))
-                .unwrap();
-            holders.remove(name);
-            receipt.grants_released += 1;
-            self.journal.push(OpEvent::ReleaseGrant {
-                device: device.clone(),
-                channel: channel.clone(),
-                held_by: name.to_string(),
-            });
-            if holders.is_empty() {
-                // Last interlock forgotten → safety teardown. The transport
-                // is told to drop the grant BEFORE the abort: an abort that
-                // left the device's grant set intact would let a destructive
-                // write through, with no new grant, the moment an operator
-                // cleared the latch.
-                self.client.release_grant(device, channel)?;
-                let receipt_ab = self.client.abort(device, "last interlock forgotten")?;
-                self.grants.remove(&(device.clone(), channel.clone()));
-                receipt.devices_aborted.push(device.clone());
-                self.journal.push(OpEvent::Abort {
+                .get(&(device.clone(), channel.clone()))
+                .map(|h| h.len().saturating_sub(1))
+                .unwrap_or(0);
+            if remaining > 0 {
+                // other holders keep this interlock alive
+                if let Some(holders) = self.grants.get_mut(&(device.clone(), channel.clone())) {
+                    holders.remove(name);
+                }
+                receipt.grants_released += 1;
+                self.journal.push(OpEvent::ReleaseGrant {
                     device: device.clone(),
-                    reason: receipt_ab.reason,
+                    channel: channel.clone(),
+                    held_by: name.to_string(),
                 });
+                continue;
             }
+            // Last holder out → safety teardown. release_grant before
+            // abort: an abort that left the device's grant set intact
+            // would let a destructive write through, with no new grant,
+            // the moment an operator cleared the latch.
+            self.client.release_grant(device, channel)?;
+            let receipt_ab = self.client.abort(device, "last interlock forgotten")?;
+            // The abort dropped EVERY grant on this device at the
+            // transport (A-13). Drop them here too, or `interlocks()`
+            // would report grants the transport no longer honours.
+            let dropped: Vec<(DeviceId, String)> = self
+                .grants
+                .keys()
+                .filter(|(d, _)| d == device)
+                .cloned()
+                .collect();
+            for key in dropped {
+                if let Some(holders) = self.grants.remove(&key) {
+                    for h in holders {
+                        receipt.grants_released += 1;
+                        self.journal.push(OpEvent::ReleaseGrant {
+                            device: key.0.clone(),
+                            channel: key.1.clone(),
+                            held_by: h,
+                        });
+                    }
+                }
+            }
+            receipt.devices_aborted.push(device.clone());
+            self.journal.push(OpEvent::Abort {
+                device: device.clone(),
+                reason: receipt_ab.reason,
+            });
         }
 
         // 4. the cell itself

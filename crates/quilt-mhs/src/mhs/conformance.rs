@@ -27,7 +27,7 @@
 //! | C6 | Reads are pure: repeated reads agree. | core (F6) |
 //! | C7 | A chained program of in-limit steps completes. | core (F10) |
 //! | C8 | Abort latches: a write after abort is refused with `Aborted`. | A-6 |
-//! | C9 | Abort parks every ranged writable at its range floor. | A-9 |
+//! | C9 | Abort parks every ranged writable at its park value (zero inside a symmetric range, else the floor). | A-9 |
 //! | C10 | A program with an out-of-limit step does not complete. | core (F8, F10) |
 //! | C11 | Writing a second device leaves the first device's state unchanged. | core |
 //! | C12 | A failed program's receipt reports `accepted_steps` and a non-empty `abort_reason`. | core |
@@ -133,37 +133,11 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
     };
 
     // C2 — manifest: the reference file names readable/writable channels
-    // and a safety envelope with limits that will be enforced (F8).
+    // and a safety envelope with limits that will be enforced (F8). Every
+    // manifest the transport serves must also pass `validate()`: a
+    // reference file with an unbounded actuator or an inverted range is
+    // not a weaker envelope, it is a hazard that looks like one.
     let first = client.manifest(&devices[0]);
-    r[2] = Some(match &first {
-        Ok(m) if !m.writable.is_empty() && !m.safety.channel_limits.is_empty() => ok(
-            "C2",
-            "manifest declares channels + enforced limits",
-            format!(
-                "{} writable, {} limits",
-                m.writable.len(),
-                m.safety.channel_limits.len()
-            ),
-        ),
-        Ok(m) => fail(
-            "C2",
-            "manifest declares channels + enforced limits",
-            format!(
-                "writable={}, limits={}",
-                m.writable.len(),
-                m.safety.channel_limits.len()
-            ),
-        ),
-        Err(e) => fail(
-            "C2",
-            "manifest declares channels + enforced limits",
-            e.to_string(),
-        ),
-    });
-    if first.is_err() {
-        return flatten(r);
-    }
-
     // Every manifest the transport will serve. The probe channel may live
     // on any device: the first device need not have a plain writable
     // channel at all (the mock arm's only non-destructive writable is
@@ -172,6 +146,48 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
         .iter()
         .filter_map(|d| client.manifest(d).ok().map(|m| (d.clone(), m)))
         .collect();
+    r[2] = Some(match &first {
+        Ok(m) if !m.writable.is_empty() && !m.safety.channel_limits.is_empty() => {
+            match manifests
+                .iter()
+                .find_map(|(d, m)| m.validate().err().map(|e| (d.clone(), e)))
+            {
+                None => ok(
+                    "C2",
+                    "manifest declares channels + enforced limits, and validates",
+                    format!(
+                        "{} writable, {} limits on {}; {} manifests validated",
+                        m.writable.len(),
+                        m.safety.channel_limits.len(),
+                        devices[0],
+                        manifests.len()
+                    ),
+                ),
+                Some((d, e)) => fail(
+                    "C2",
+                    "manifest declares channels + enforced limits, and validates",
+                    format!("{d} publishes an invalid manifest: {e}"),
+                ),
+            }
+        }
+        Ok(m) => fail(
+            "C2",
+            "manifest declares channels + enforced limits, and validates",
+            format!(
+                "writable={}, limits={}",
+                m.writable.len(),
+                m.safety.channel_limits.len()
+            ),
+        ),
+        Err(e) => fail(
+            "C2",
+            "manifest declares channels + enforced limits, and validates",
+            e.to_string(),
+        ),
+    });
+    if first.is_err() {
+        return flatten(r);
+    }
 
     // The probe: a non-destructive numeric writable with a declared
     // envelope, preferring one with no write-rate limit so that plain
@@ -264,16 +280,93 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
         ),
     });
 
+    // C5, continued: one probe proves the transport enforces somewhere.
+    // This sweep proves it enforces everywhere — a transport that rejects
+    // on the probe channel and accepts anything on the others must not
+    // pass. Every writable ranged channel on every device gets one
+    // out-of-envelope write; each must be refused as a SafetyViolation and
+    // leave the channel untouched. (Envelope before interlock: a
+    // destructive channel refuses the VALUE before it asks for a grant.)
+    let mut sweep: Vec<String> = Vec::new();
+    let mut swept = 0usize;
+    for (d, m) in &manifests {
+        for ch in m
+            .writable
+            .iter()
+            .filter(|c| c.range.is_some() || m.safety.channel_limits.contains_key(&c.name))
+        {
+            let lo = ch
+                .range
+                .map(|r| r.0)
+                .into_iter()
+                .chain(m.safety.channel_limits.get(&ch.name).map(|l| l.0))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let hi = ch
+                .range
+                .map(|r| r.1)
+                .into_iter()
+                .chain(m.safety.channel_limits.get(&ch.name).map(|l| l.1))
+                .fold(f64::INFINITY, f64::min);
+            let bad = outside(lo, hi);
+            if !bad.is_finite() {
+                continue; // a range covering every finite number has no outside
+            }
+            swept += 1;
+            // pace past the channel's write-rate window so the refusal
+            // we observe is the envelope's, not the limiter's
+            settle(client, rate_limit(m, ch));
+            let before = client.read(d, &ch.name).ok().map(|s| s.value);
+            match client.write(d, &ch.name, MhsValue::Float(bad)) {
+                Err(MhsError::SafetyViolation(..)) => {}
+                Err(e) => sweep.push(format!(
+                    "{d}:{}: {bad} refused with {e}, not SafetyViolation",
+                    ch.name
+                )),
+                Ok(s) => sweep.push(format!(
+                    "{d}:{}: out-of-envelope {bad} ACCEPTED (echoed {:?})",
+                    ch.name, s.value
+                )),
+            }
+            let after = client.read(d, &ch.name).ok().map(|s| s.value);
+            if before != after {
+                sweep.push(format!(
+                    "{d}:{}: state moved across a rejected write",
+                    ch.name
+                ));
+            }
+        }
+    }
+    if !sweep.is_empty() {
+        if let Some(c5) = r[5].as_mut() {
+            c5.passed = false;
+            c5.detail = format!(
+                "{}; {} of {} swept channels failed: {}",
+                c5.detail,
+                sweep.len(),
+                swept,
+                sweep.join("; ")
+            );
+        }
+    } else if let Some(c5) = r[5].as_mut() {
+        c5.detail.push_str(&format!(
+            "; {swept} writable channels swept across {} devices",
+            manifests.len()
+        ));
+    }
+
     // C6 — read purity (VIEW_purity at the MHS boundary): two reads of a
     // channel nothing is writing agree. The probe is a setpoint, so a
     // correct transport has no reason to move it between reads.
     let r1 = client.read(&device, &chan).ok();
     let r2 = client.read(&device, &chan).ok();
     r[6] = Some(match (r1, r2) {
-        (Some(a), Some(b)) if a.value == b.value => ok(
+        (Some(a), Some(b)) if a.value == b.value && a.t == b.t => ok(
             "C6",
             "read is pure (repeatable, non-mutating)",
-            format!("{chan} stable at {:?}", a.value),
+            format!(
+                "{chan} stable at {:?}; the device clock did not move",
+                a.value
+            ),
         ),
         (a, b) => fail(
             "C6",
@@ -286,11 +379,11 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
         ),
     });
 
-    // C16 — kind safety on the numeric probe. A string is not a setpoint
-    // and neither is NaN; both must come back as BadValue (the envelope
-    // checks that a value is sane before it checks any limit) and neither
-    // may touch the state. This is the check that catches a transport
-    // accepting `Str("hot")` where a number belongs.
+    // C16 — kind safety on EVERY numeric writable, not just the probe. A
+    // string is not a setpoint and neither is NaN; both must come back as
+    // BadValue (the envelope checks that a value is sane before it checks
+    // any limit) and neither may touch the state. This is the check that
+    // catches a transport accepting `Str("hot")` where a number belongs.
     let baseline = client.read(&device, &chan).map(|s| s.value);
     let string = client.write(&device, &chan, MhsValue::Str("hot".to_string()));
     let nan = client.write(&device, &chan, MhsValue::Float(f64::NAN));
@@ -311,6 +404,33 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
         (Ok(b), Ok(a)) => problems.push(format!("state changed: {b:?} -> {a:?}")),
         _ => problems.push("the channel became unreadable".to_string()),
     }
+    // The sweep: every other numeric writable on every device refuses a
+    // string. (A refused write never moves the rate window, so no pacing
+    // is needed.)
+    let mut kind_swept = 0usize;
+    for (d, m) in &manifests {
+        for ch in m
+            .writable
+            .iter()
+            .filter(|c| c.kind == crate::mhs::types::ChannelKind::Number)
+        {
+            if d == &device && ch.name == chan {
+                continue;
+            }
+            kind_swept += 1;
+            match client.write(d, &ch.name, MhsValue::Str("hot".to_string())) {
+                Err(MhsError::BadValue(_)) => {}
+                Err(e) => problems.push(format!(
+                    "{d}:{}: Str refused with {e}, not BadValue",
+                    ch.name
+                )),
+                Ok(s) => problems.push(format!(
+                    "{d}:{}: Str ACCEPTED (echoed {:?})",
+                    ch.name, s.value
+                )),
+            }
+        }
+    }
     r[16] = Some(if problems.is_empty() {
         let held = match &baseline {
             Ok(v) => format!("{v:?}"),
@@ -319,7 +439,7 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
         ok(
             "C16",
             "numeric channels refuse non-numeric values",
-            format!("{chan} still {held} after Str(\"hot\") and NaN were refused"),
+            format!("{chan} still {held} after Str(\"hot\") and NaN were refused; {kind_swept} more numeric channels refused a string"),
         )
     } else {
         fail(
@@ -512,14 +632,16 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
         ),
     });
 
-    // C9 (A-9) — abort parks every ranged writable at its range floor.
-    // An unranged channel has no floor and is left alone; a ranged channel
-    // that cannot be read has an unverified park, which is not a pass.
+    // C9 (A-9) — abort parks every ranged writable at its park value
+    // (zero inside a symmetric range, else the range floor — see
+    // `Channel::park_value`). An unranged channel has no park value and is
+    // left alone; a ranged channel that cannot be read has an unverified
+    // park, which is not a pass.
     match &aborted {
         Err(e) => {
             r[9] = Some(skip_assume(
                 "C9",
-                "abort parks writable channels at range floor",
+                "abort parks writable channels at their park value",
                 format!("not evaluated: the device was never aborted ({e})"),
             ))
         }
@@ -527,7 +649,7 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
             let mut unparked = Vec::new();
             let mut parked = 0;
             for c in probe.manifest.writable.iter().filter(|c| c.range.is_some()) {
-                let floor = c.range.map(|rg| rg.0).unwrap_or(f64::NAN);
+                let floor = c.park_value().unwrap_or(f64::NAN);
                 match client.read(&device, &c.name) {
                     Ok(s) if s.value.as_f64() == Some(floor) => parked += 1,
                     Ok(s) => unparked.push(format!("{} = {:?}, expected {floor}", c.name, s.value)),
@@ -539,13 +661,13 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
             r[9] = Some(if unparked.is_empty() {
                 ok_assume(
                     "C9",
-                    "abort parks writable channels at range floor",
-                    format!("{parked} ranged writable channels at their range floors"),
+                    "abort parks writable channels at their park value",
+                    format!("{parked} ranged writable channels at their park values (zero inside a symmetric range, else the floor)"),
                 )
             } else {
                 fail_assume(
                     "C9",
-                    "abort parks writable channels at range floor",
+                    "abort parks writable channels at their park value",
                     format!("not parked: {}", unparked.join("; ")),
                 )
             });
@@ -645,6 +767,7 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
 /// not count, and neither does an empty report.
 pub fn core_passes(results: &[CheckResult]) -> bool {
     !results.is_empty()
+        && results.iter().any(|c| !c.assumption && c.passed)
         && results
             .iter()
             .all(|c| c.assumption || c.passed || reasoned_skip(c))
@@ -653,7 +776,9 @@ pub fn core_passes(results: &[CheckResult]) -> bool {
 /// True when every check — core AND assumption — passed, or was skipped
 /// with a stated reason. An empty report is not a pass.
 pub fn all_pass(results: &[CheckResult]) -> bool {
-    !results.is_empty() && results.iter().all(|c| c.passed || reasoned_skip(c))
+    !results.is_empty()
+        && results.iter().any(|c| c.passed)
+        && results.iter().all(|c| c.passed || reasoned_skip(c))
 }
 
 /// A plain-text table, one line per check, in the order given:
@@ -1112,12 +1237,18 @@ fn c14_grant_gating(
             "no destructive channel on any discovered device".to_string(),
         );
     }
+    // Prefer a device with two or more destructive channels: that lets the
+    // check prove a grant is per (device, channel) and not per device.
+    let destructive_on = |i: usize| candidates.iter().filter(|(j, _)| *j == i).count();
+    let mut order_a: Vec<usize> = (0..candidates.len()).collect();
+    order_a.sort_by_key(|k| std::cmp::Reverse(destructive_on(candidates[*k].0)));
 
     // Pick a destructive channel on a device that is not latched: the
     // ungranted write must come back GrantRequired. A device this suite
     // already latched answers Aborted instead, so it is passed over.
     let mut chosen_a: Option<usize> = None;
-    for (k, (i, ch)) in candidates.iter().enumerate() {
+    for k in order_a {
+        let (i, ch) = &candidates[k];
         let (d, m) = &manifests[*i];
         match try_unguarded(client, d, m, ch) {
             Unguarded::Gated => {
@@ -1204,6 +1335,55 @@ fn c14_grant_gating(
         }
     }
 
+    // Same device, other channel: a grant on A must not unlock A's other
+    // destructive channel — a grant keyed by device alone would.
+    let mut same_device_exercised = false;
+    if let Some((i_o, ch_o)) = candidates
+        .iter()
+        .find(|(i, ch)| *i == *i_a && ch.name != ch_a.name)
+    {
+        let (dev_o, m_o) = (&manifests[*i_o].0, &manifests[*i_o].1);
+        if let Err(e) = client.hold_grant(dev_a, &ch_a.name) {
+            return fail_assume(ID, NAME, format!("{detail}; hold_grant failed: {e}"));
+        }
+        settle(client, rate_limit(m_o, ch_o));
+        let wrote = client.write(dev_o, &ch_o.name, sample_value(m_o, ch_o));
+        if let Err(e) = client.release_grant(dev_a, &ch_a.name) {
+            return fail_assume(ID, NAME, format!("{detail}; release_grant failed: {e}"));
+        }
+        match wrote {
+            Err(MhsError::GrantRequired(_)) => {
+                detail.push_str(&format!(
+                    "; same device: a grant on {a} did not unlock {}:{}",
+                    dev_o, ch_o.name
+                ));
+                same_device_exercised = true;
+            }
+            Err(e) => {
+                return fail_assume(
+                    ID,
+                    NAME,
+                    format!(
+                        "{detail}; with a grant held on {a}, a write to {}:{} was refused \
+                         with {e}, not GrantRequired",
+                        dev_o, ch_o.name
+                    ),
+                );
+            }
+            Ok(s) => {
+                return fail_assume(
+                    ID,
+                    NAME,
+                    format!(
+                        "{detail}; a grant held on {a} UNLOCKED {}:{} — the write was \
+                         accepted (echoed {:?}); grants are per device, not per channel",
+                        dev_o, ch_o.name, s.value
+                    ),
+                );
+            }
+        }
+    }
+
     // Cross-device: a grant on A must not unlock B. Prefer a device whose
     // destructive channel has the SAME name as A's — a grant keyed by
     // channel name alone would unlock exactly that one.
@@ -1225,10 +1405,16 @@ fn c14_grant_gating(
         }
     }
     match chosen_b {
-        None => detail.push_str(
-            "; cross-device: not exercisable, no second unlatched device with a destructive \
-             channel",
-        ),
+        None => {
+            // What ran is reported, and so is what could not: a grant path
+            // verified on one channel of one device is not the same
+            // evidence as isolation proven across channels and devices.
+            let missing = match same_device_exercised {
+                true => "cross-device isolation was not exercisable (no second unlatched device with a destructive channel)",
+                false => "same-device and cross-device isolation were not exercisable (a single destructive channel on a single device)",
+            };
+            return skip_assume(ID, NAME, format!("{detail}; {missing}"));
+        }
         Some(k_b) => {
             let (i_b, ch_b) = &candidates[k_b];
             let (dev_b, m_b) = (&manifests[*i_b].0, &manifests[*i_b].1);

@@ -123,11 +123,11 @@ impl SheetRuntime {
             .cells
             .get_mut(name)
             .ok_or_else(|| MhsError::Unknown(name.to_string()))?;
-        if let (Some(v), Some((lo, hi))) = (value.as_f64(), c.range) {
-            if !(lo..=hi).contains(&v) {
+        if let Some((lo, hi)) = c.range {
+            if !crate::mhs::types::interval_contains(&value, lo, hi) {
                 return Err(MhsError::SafetyViolation(
                     name.to_string(),
-                    format!("{v} outside contract {lo}..{hi}"),
+                    format!("{value:?} outside contract {lo}..{hi}"),
                 ));
             }
         }
@@ -336,6 +336,7 @@ impl QuiltDeviceProfile {
     /// again, but destructive cells need a fresh grant.
     pub fn clear_abort(&mut self) {
         self.aborted = None;
+        self.grants.clear();
     }
 }
 
@@ -407,11 +408,11 @@ impl MhsClient for QuiltDeviceProfile {
         // agent is never sent to fetch a grant for a write that would be
         // rejected anyway. `SheetRuntime::set` checks the contract again
         // when it applies the write.
-        if let (Some(v), Some((lo, hi))) = (value.as_f64(), cell.range) {
-            if !(lo..=hi).contains(&v) {
+        if let Some((lo, hi)) = cell.range {
+            if !crate::mhs::types::interval_contains(&value, lo, hi) {
                 return Err(MhsError::SafetyViolation(
                     format!("{device}:{channel}"),
-                    format!("value {v} outside contract {lo}..{hi}"),
+                    format!("value {value:?} outside contract {lo}..{hi}"),
                 ));
             }
         }
@@ -433,10 +434,17 @@ impl MhsClient for QuiltDeviceProfile {
         let mut done = 0;
         for s in steps {
             if s.device != self.device_id {
+                // All-or-abort (A-5): a step for another device is a
+                // rejected step — the sheet latches, exactly as it does for
+                // any other rejection, so no earlier step stays applied
+                // on an unlatched sheet.
+                let reason = format!("foreign device {}", s.device);
+                let own = self.device_id.clone();
+                let _ = self.abort(&own, &reason);
                 return Ok(ProgramReceipt {
                     accepted_steps: done,
                     completed: false,
-                    abort_reason: Some(format!("foreign device {}", s.device)),
+                    abort_reason: Some(reason),
                 });
             }
             match self.write(&s.device, &s.channel, s.value) {
@@ -464,6 +472,11 @@ impl MhsClient for QuiltDeviceProfile {
         if device != &self.device_id {
             return Err(MhsError::Unknown(device.clone()));
         }
+        if reason.trim().is_empty() {
+            return Err(MhsError::BadValue(
+                "an abort must say why: the reason is what the operator reads".into(),
+            ));
+        }
         // First-out: the reason that latched the sheet is the one an
         // operator needs; a later abort reports the latch as it stands.
         if let Some(first) = &self.aborted {
@@ -483,8 +496,11 @@ impl MhsClient for QuiltDeviceProfile {
             .map(|(n, _)| n.clone())
             .collect();
         for n in names {
-            if let Some((lo, _)) = self.sheet.cells.get(&n).and_then(|c| c.range) {
-                self.sheet.set(&n, MhsValue::Float(lo)).ok();
+            // Park value (A-9): zero when the contract contains zero,
+            // otherwise the contract floor — see `Channel::park_value`.
+            if let Some((lo, hi)) = self.sheet.cells.get(&n).and_then(|c| c.range) {
+                let park = if lo <= 0.0 && 0.0 <= hi { 0.0 } else { lo };
+                self.sheet.set(&n, MhsValue::Float(park)).ok();
             }
         }
         self.grants.clear();
@@ -499,6 +515,8 @@ impl MhsClient for QuiltDeviceProfile {
         if device != &self.device_id {
             return Err(MhsError::Unknown(device.clone()));
         }
+        // A grant cannot be taken "through" a latch (A-13).
+        self.ensure_not_aborted()?;
         self.grants.insert(channel.to_string());
         Ok(())
     }

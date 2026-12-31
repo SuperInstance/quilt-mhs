@@ -159,22 +159,23 @@ impl MockDevice {
             )));
         }
         // Range and limit apply to the numeric view: numbers, and the
-        // index form of an enum value. An enum written by name is not
+        // index form of an enum value. Integers are compared exactly
+        // (see `interval_contains`). An enum written by name is not
         // range-checked (names are checked against nothing yet — A-11).
         let numeric = value.as_f64();
-        if let (Some(v), Some(range)) = (numeric, ch.range) {
-            if !(range.0..=range.1).contains(&v) {
+        if let (Some(_), Some(range)) = (numeric, ch.range) {
+            if !interval_contains(value, range.0, range.1) {
                 return Err(MhsError::SafetyViolation(
                     key,
-                    format!("value {v} outside declared range {range:?}"),
+                    format!("value {value:?} outside declared range {range:?}"),
                 ));
             }
         }
-        if let (Some(v), Some(limit)) = (numeric, limit) {
-            if !(limit.0..=limit.1).contains(&v) {
+        if let (Some(_), Some(limit)) = (numeric, limit) {
+            if !interval_contains(value, limit.0, limit.1) {
                 return Err(MhsError::SafetyViolation(
                     key,
-                    format!("value {v} outside enforced limit {limit:?}"),
+                    format!("value {value:?} outside enforced limit {limit:?}"),
                 ));
             }
         }
@@ -378,10 +379,15 @@ impl MockMHS {
     /// drives (a temperature, a stage position) only follows when time
     /// passes. Journaled as a [`JournalEntry::Tick`].
     pub fn tick(&mut self, dt: f64) -> MhsResult<f64> {
-        if !(dt.is_finite() && dt > 0.0) {
+        let next = self.clock + dt;
+        // A step whose sum is not finite is refused for the same reason NaN
+        // is: an infinite clock poisons every later timestamp, and it
+        // silently switches the write-rate limiter off (inf - inf is NaN,
+        // and NaN compares false against every period).
+        if !(dt.is_finite() && dt > 0.0 && next.is_finite()) {
             return Err(MhsError::NotMonotonic);
         }
-        self.clock += dt;
+        self.clock = next;
         for dev in self.devices.values_mut() {
             // first-order relaxation: each lag pair relaxes toward its source
             for (target_ch, src, tau) in dev.lag.clone() {
@@ -405,16 +411,20 @@ impl MockMHS {
     /// machine may be driven again.
     ///
     /// Clearing the latch does not restore anything the abort changed:
-    /// channels stay parked where [`abort`](MhsClient::abort) put them and
-    /// every grant the device held is still held (abort never drops grants
-    /// in the mock). Returns [`MhsError::Unknown`] for a device the
-    /// transport does not have. Journaled as a [`JournalEntry::ClearAbort`].
+    /// channels stay parked where [`abort`](MhsClient::abort) put them. No
+    /// grant survives the clear — the abort already dropped them, a grant
+    /// cannot be taken while latched (A-13), and this drops any that a
+    /// transport-level caller might have re-inserted, so an operator's
+    /// clear is a full reset of the interlocks. Returns
+    /// [`MhsError::Unknown`] for a device the transport does not have.
+    /// Journaled as a [`JournalEntry::ClearAbort`].
     pub fn clear_abort(&mut self, device: &DeviceId) -> MhsResult<()> {
         let dev = self
             .devices
             .get_mut(device)
             .ok_or_else(|| MhsError::Unknown(device.clone()))?;
         dev.aborted = None;
+        self.grants.retain(|(d, _)| d != device);
         self.journal.push(JournalEntry::ClearAbort {
             device: device.clone(),
             t: self.clock,
@@ -615,6 +625,11 @@ impl MhsClient for MockMHS {
     }
 
     fn abort(&mut self, device: &DeviceId, reason: &str) -> MhsResult<AbortReceipt> {
+        if reason.trim().is_empty() {
+            return Err(MhsError::BadValue(
+                "an abort must say why: the reason is what the operator reads".into(),
+            ));
+        }
         let dev = self
             .devices
             .get_mut(device)
@@ -639,12 +654,14 @@ impl MhsClient for MockMHS {
         // latch — otherwise a destructive write would sail through, with
         // no new grant, the moment an operator cleared the abort.
         self.grants.retain(|(d, _)| d != device);
-        // Safety teardown (A-9): park every ranged writable channel at the
-        // safe end of its range (arm to 0-anchored limit, duty to floor).
-        // Channels without a range are left as they are.
+        // Safety teardown (A-9): park every ranged writable channel at its
+        // park value — zero when the range contains zero (a joint rests
+        // at 0°, it is not commanded to -90°), otherwise the range floor
+        // (a heater or pump goes to its minimum). Channels without a
+        // range are left as they are.
         for ch in &dev.manifest.writable {
-            if let Some((lo, _)) = ch.range {
-                dev.state.insert(ch.name.clone(), MhsValue::Float(lo));
+            if let Some(park) = ch.park_as_value() {
+                dev.state.insert(ch.name.clone(), park);
             }
         }
         let receipt = AbortReceipt {
@@ -661,8 +678,15 @@ impl MhsClient for MockMHS {
     }
 
     fn hold_grant(&mut self, device: &DeviceId, channel: &str) -> MhsResult<()> {
-        if !self.devices.contains_key(device) {
-            return Err(MhsError::Unknown(device.clone()));
+        let dev = self
+            .devices
+            .get(device)
+            .ok_or_else(|| MhsError::Unknown(device.clone()))?;
+        // A grant cannot be taken "through" a latch (A-13): if it could, an
+        // agent could re-arm a destructive channel on an estopped device
+        // and have it fire the moment an operator cleared the latch.
+        if let Some(reason) = &dev.aborted {
+            return Err(MhsError::Aborted(reason.clone()));
         }
         self.grants.insert((device.clone(), channel.to_string()));
         Ok(())
@@ -970,7 +994,7 @@ pub fn mock_plate_handler() -> DeviceManifest {
             Channel { name: "arm.y".into(), unit: Some("mm".into()), writable: false, range: Some((0.0, 200.0)), destructive: false, ..Default::default() },
             Channel { name: "arm.z".into(), unit: Some("mm".into()), writable: false, range: Some((0.0, 100.0)), destructive: false, ..Default::default() },
             Channel { name: "pipette.volume_ul".into(), unit: Some("uL".into()), writable: false, range: Some((0.0, 200.0)), destructive: false, ..Default::default() },
-            Channel { name: "plate.holder".into(), unit: Some("enum".into()), writable: false, range: Some((0.0, 2.0)), destructive: false, ..Default::default() },
+            Channel { name: "plate.holder".into(), unit: Some("enum".into()), writable: false, range: Some((0.0, 2.0)), destructive: true, ..Default::default() },
         ],
         writable: vec![
             Channel { name: "arm.x_target".into(), unit: Some("mm".into()), writable: true, range: Some((0.0, 300.0)), destructive: false, ..Default::default() },

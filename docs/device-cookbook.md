@@ -75,7 +75,7 @@ return `Err(MhsError::Transport(..))`:
 | required | `read` | return `Sample { value, t }` — **pure**, no state change |
 | required | `write` | return `Sample { value, t }` — enforce the safety envelope first |
 | required | `run_program` | run the steps in order; stop at the first rejection and report it in the receipt |
-| required | `abort` | latch the device; park ranged writable channels at the low end of their range (C9, A-9) |
+| required | `abort` | latch the device; park ranged writable channels at their park value — zero if the range contains zero, else the range floor (C9, A-9); drop every grant on the device (A-13) |
 | default | `hold_grant` / `release_grant` | interlock for destructive channels (A-7) |
 | default | `poll` | advance the device control loop (A-8) |
 
@@ -106,7 +106,7 @@ an assumption tag, and which may report that they were skipped because
 the transport cannot exercise them. **C5 catches the "helpful clamping"
 bug** where a transport silently clamps out-of-range writes; the suite
 asserts the rejection *and* that the device's state did not change. C9
-asserts `abort` parks writable channels at the low end of their range.
+asserts `abort` parks writable channels at their park value (zero inside a symmetric range, else the range floor).
 
 The day Anthropic ships the real spec, you write one `MhsClient` impl
 and run this same suite. If it passes, the whole controller stack
