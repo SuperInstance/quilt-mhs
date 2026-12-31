@@ -1,6 +1,6 @@
 # MHS-SPEC-WATCH — every public fact and every assumption, one diff away from the real spec
 
-Last updated: 2026-12-31 (A-11..A-18 added for the 0.2 "runnable lab" work;
+Last updated: 2026-12-31 (A-11..A-18 added for the 0.2 "runnable lab" work, all now implemented;
 the F-table is unchanged since 2026-08-27). This file exists so that the
 day Anthropic publishes the real MHS specification/SDK, we diff our design
 against it in minutes: every press-sourced fact below carries its source and
@@ -78,8 +78,8 @@ doc-comments repeat the A-tag at the point of use.
 | A-14 | A manifest whose writable number channels lack a range or limit, whose ranges are inverted, or whose destructive channels do not require grants is **invalid** and must not be served. | Our rule, not MHS's: "limits will be enforced" (F8) is meaningless if a writable channel can declare none. | `mhs/types.rs::DeviceManifest::validate`, `ManifestError` |
 | A-15 | **Fault injection** (`disturb`) is a simulator/operator affordance: it sets a channel's value without asking the envelope. It is never exposed to agents. | Physics (a door blowing open, a laser losing lock) does not ask permission; scenarios need to inject it. | `MockMHS::disturb` |
 | A-16 | Newline-delimited JSON request/response over stdin/stdout is the **process boundary** for "CLI" and "code files" (F9), so any language can be a transport. | F9 names three mechanisms; a line protocol is the lowest-common-denominator shape across Python/Node/Bash drivers. | `mhs::wire` (`WireServer`, `WireClient`, the method and error tables in its module docs); `tests/wire.rs` proves conformance is identical direct vs over the wire |
-| A-17 *(0.2 plan)* | MCP is served over stdio with tools named `mhs_<method>`, one per `MhsClient` method. | F3/F9 name MCP as the headline mechanism; tool names are ours. | `mcp` (planned) |
-| A-18 *(0.2 plan)* | **Preflight** answers "would this write be accepted?" from the manifest without touching the device. | Agents need a dry-run before commanding destructive or slow hardware; not an announced primitive. | `MhsClient::preflight` (planned) |
+| A-17 | MCP is served over stdio (JSON-RPC 2.0, newline-delimited) with tools named `mhs_<method>`: discover, manifest, read, write, run_program, abort, grant, release_grant, preflight, poll. No fault-injection tool exists. | F3/F9 name MCP as the headline mechanism; tool names and the tool/argument shapes are ours. | `quilt_mhs::mcp` (`McpServer`, `mcp::tools`); `tests/mcp.rs` proves conformance through MCP is identical to direct |
+| A-18 | **Preflight** answers "would this write be accepted?" without touching the device — from the manifest by default, from the real envelope on simulators. | Agents need a dry-run before commanding destructive or slow hardware; not an announced primitive. | `MhsClient::preflight`, `PreflightReport`; `Lab::preflight` |
 
 ## Part 3 — Diff-day procedure
 

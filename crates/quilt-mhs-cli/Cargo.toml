@@ -2,7 +2,9 @@
 name = "quilt-mhs-cli"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# The CLI follows clap's MSRV (clap 4.6 needs Rust 1.85); the library
+# stays at the workspace MSRV.
+rust-version = "1.85"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true

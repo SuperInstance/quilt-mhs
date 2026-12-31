@@ -53,7 +53,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.75.0"
-      - run: cargo test --workspace
+      # The library only: the CLI crate follows clap's MSRV (see its
+      # Cargo.toml) and is covered by the stable job above.
+      - run: cargo test -p quilt-mhs --all-features
 
   docs:
     name: rustdoc
@@ -61,6 +63,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo doc --workspace --no-deps --document-private-items
+      - run: cargo doc -p quilt-mhs --no-deps --all-features --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings

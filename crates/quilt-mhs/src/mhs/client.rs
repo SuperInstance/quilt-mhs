@@ -41,7 +41,7 @@ use crate::mhs::types::*;
 /// - [`MhsClient::run_program`] — run the steps in order; all-or-abort.
 /// - [`MhsClient::abort`] — latch one device against further writes.
 ///
-/// # The three provided methods
+/// # The five provided methods
 ///
 /// Each has a default a transport overrides when it can do better:
 ///
@@ -53,6 +53,12 @@ use crate::mhs::types::*;
 ///   seconds (A-8). Default: refuse, with [`MhsError::Transport`]; the
 ///   adapter treats that as "device time advances elsewhere" and keeps its
 ///   own clock.
+/// - [`MhsClient::disturb`] — operator-side fault injection (A-15).
+///   Default: refuse. Simulators implement it; transports facing real
+///   hardware must not; no agent-facing surface exposes it.
+/// - [`MhsClient::preflight`] — dry-run a write against the published
+///   manifest (A-18). Default: the manifest-based check; simulators
+///   override it with their real envelope check.
 ///
 /// # The guarantees each implementation must honor
 ///

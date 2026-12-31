@@ -8,6 +8,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Doubles drifted by one ulp across the wire (serde_json's default
+  parser); parsing is exact now, which also covers device files and
+  scenario numbers.
+- A device file could repeat a key inside `state`, `channel_limits` or
+  `max_write_rate_hz` and the last value silently won.
+- `WireClient` buffered a response line without bound; it stops at
+  `MAX_LINE_BYTES` now.
+- `QuiltDeviceProfile`'s clock could overflow to infinity; the simulator
+  could store `inf` from absurd disturbed inputs.
+- `effect` snapshotted every local cell per call; it keeps an undo log of
+  the cells it touched instead.
+
 - `main` had four failing tests after the Phase 215 merge (three in
   `tests/devices.rs`, one in `tests/schemas.rs`); all green again.
 - **Safety:** numeric channels (any channel declaring a range or a
@@ -68,6 +80,58 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `#![forbid(unsafe_code)]`.
 
 ### Added
+
+- **`quilt-mhs` CLI** (crate `quilt-mhs-cli`): `discover`, `manifest`,
+  `read`, `write`, `program`, `abort --reason`, `grant`, `release`,
+  `preflight`, `tick`, `conformance`, `run <scenario>`, `serve` (the
+  wire protocol over stdio, `--allow-faults` for fault injection) and
+  `mcp`. Transport flags: `--mock` (default), `--device <spec.json>…`,
+  `--wire <command>…` (speak the wire protocol to a subprocess). JSON
+  output, JSON errors on stderr, exit 1 on a refused command.
+- **MCP server** (`quilt_mhs::mcp`, A-17): Model Context Protocol over
+  stdio. Ten tools (`mhs_discover`, `mhs_manifest`, `mhs_read`,
+  `mhs_write`, `mhs_run_program`, `mhs_abort`, `mhs_grant`,
+  `mhs_release_grant`, `mhs_preflight`, `mhs_poll`) with schemas
+  generated from the argument structs and descriptions that state the
+  no-retry rule. No fault-injection tool exists. The conformance report
+  through MCP is identical to the direct one, in memory and over a pipe.
+- **Preflight** (`MhsClient::preflight`, A-18): dry-run a write. The
+  default decides from the manifest; `Lab` answers with its real
+  envelope (latch, rate window and held grants included).
+- **Audit log** (`quilt_mhs::audit`, feature `audit`): `AuditLog<C>`
+  wraps any transport and records every call — fault injection included —
+  in a SHA-256 hash chain with `verify()`, `verify_against(pinned_head)`,
+  `to_jsonl()`/`from_jsonl()`. It proves content integrity and order;
+  it cannot prove who issued a command or detect a truncated tail without
+  a pinned head, and says so.
+- `examples/python/mhs.py`: a pure-stdlib reference client for the wire
+  protocol, with a demo against `quilt-mhs serve`.
+
+- **Wire protocol** (`mhs::wire`, A-16): newline-delimited JSON
+  request/response over any `Read`/`Write`. `WireServer` serves any
+  transport over stdio; `WireClient` implements `MhsClient` over a
+  stream, so any language that can read and write lines is a transport.
+  Values are natural JSON and cross exactly (the crate enables
+  serde_json's `float_roundtrip`; the default parser is off by one ulp);
+  errors carry a stable `kind`, a `message` and the exact `MhsError`.
+  Fault injection is served only by a server built `with_faults`. The
+  conformance report over the wire is identical, check for check, to the
+  direct one.
+- **Simulator** (`mhs::sim`): `SimDevice` (validated manifest, state that
+  must name real channels, first-order lag dynamics, park values, public
+  `enforce`) hosted by a `Lab`. `MockMHS` is an alias for `Lab`;
+  `MockMHS::new()` is still the six-device lab. Devices start parked.
+- **Devices from JSON** (`mhs::file`): `DeviceSpec { manifest, state,
+  lag }` with a validating loader that also refuses repeated keys — a
+  vendor ports an instrument by writing JSON. Templates in
+  `examples/devices/`.
+- **Scenarios** (`mhs::scenario`): typed step files with expectations
+  (`eq` / `near` / `gte` / `lte` / error kind) and a runner that names
+  the first failing step. All eight example programs are rewritten
+  against real channels and run and pass, including negative steps.
+- `MhsClient::disturb` with an "unsupported" default (A-15);
+  `MhsError` serde derives; schemas for `DeviceSpec`, `Scenario` and
+  `WireError`.
 
 - `DeviceManifest::validate()` and `ManifestError` (14 rules): unbounded
   numeric actuators, inverted or non-finite ranges and limits, limits

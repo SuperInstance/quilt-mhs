@@ -901,4 +901,61 @@ impl MhsClient for Lab {
     fn disturb(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
         Lab::disturb(self, device, channel, value)
     }
+
+    /// The exact answer, where the trait's default can only read the
+    /// manifest: the device runs its real envelope check
+    /// ([`SimDevice::enforce`]) on `value`, at the lab's clock, with the
+    /// grants actually held, and the report is what a write would be told.
+    /// Nothing is touched — no state, no clock, no rate-limit entry, no
+    /// journal entry.
+    ///
+    /// What that sees and the default cannot:
+    ///
+    /// - **the latch**: a latched device answers [`MhsError::Aborted`],
+    ///   exactly as a write would — "would this value be accepted" has no
+    ///   answer on a device that refuses everything;
+    /// - **the write rate**: a preflight right after a write on a
+    ///   rate-limited channel reports the rate violation;
+    /// - **grants**: an ungranted destructive channel is `accepted` with
+    ///   `requires_grant`, because the value itself is fine and a grant may
+    ///   be held later; `requires_grant` stays true with a grant held, since
+    ///   the channel is destructive whatever the transport currently holds.
+    ///
+    /// A refused value carries the one reason the device checks first — the
+    /// message a write would return, not a list of everything wrong with
+    /// the value. An unknown device or channel is [`MhsError::Unknown`].
+    fn preflight(
+        &mut self,
+        device: &DeviceId,
+        channel: &str,
+        value: MhsValue,
+    ) -> MhsResult<PreflightReport> {
+        let has_grant = self.grants.contains(&(device.clone(), channel.to_string()));
+        let dev = self
+            .devices
+            .get(device)
+            .ok_or_else(|| MhsError::Unknown(device.clone()))?;
+        let requires_grant = dev
+            .manifest()
+            .writable
+            .iter()
+            .any(|c| c.name == channel && c.destructive)
+            && dev.manifest().safety.destructive_requires_grant;
+        let verdict = |accepted, violations, requires_grant| PreflightReport {
+            accepted,
+            violations,
+            requires_grant,
+        };
+        match dev.enforce(channel, &value, self.clock, has_grant) {
+            Ok(()) => Ok(verdict(true, Vec::new(), requires_grant)),
+            Err(MhsError::GrantRequired(_)) => Ok(verdict(true, Vec::new(), true)),
+            Err(MhsError::SafetyViolation(_, why)) | Err(MhsError::BadValue(why)) => {
+                Ok(verdict(false, vec![why], requires_grant))
+            }
+            // `Aborted` (the device is latched) and `Unknown` (the channel
+            // is not a writable one) are not verdicts on the value: they
+            // pass through as the errors they are, as does anything else.
+            Err(other) => Err(other),
+        }
+    }
 }

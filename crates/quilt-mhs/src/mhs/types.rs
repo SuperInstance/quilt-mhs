@@ -716,7 +716,7 @@ pub struct AbortReceipt {
     pub latched: bool,
 }
 
-/// The verdict of a dry-run write ([`MhsClient::preflight`]): what the
+/// The verdict of a dry-run write ([`MhsClient::preflight`](crate::mhs::client::MhsClient::preflight)): what the
 /// device would say about `value` on `channel`, decided without touching
 /// the device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
