@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "DeviceManifest",
-  "description": "The \"reference file\" concept from the announcement: what the device is, what it can measure, what can be adjusted, which limits are enforced, plus the natural-language `tags` the announcement describes (e.g. the weight of a robot arm, stored as text rather than code).",
+  "description": "The \"reference file\" concept from the announcement: what the device is, what it can measure, what can be adjusted, which limits are enforced, plus the natural-language `tags` the announcement describes (e.g. the weight of a robot arm, stored as text rather than code).\n\nA manifest is a claim; [`DeviceManifest::validate`] is how you check the claim is internally consistent before trusting it as an envelope.",
   "type": "object",
   "required": [
     "device_id",
@@ -15,22 +15,31 @@
   ],
   "properties": {
     "device_id": {
+      "description": "Stable device identifier, unique on the transport, e.g. `mock-arm-01`. Every `Command`, `Sample` and `AbortReceipt` names the device by this string.",
       "type": "string"
     },
     "firmware": {
+      "description": "Firmware version string. Informational.",
       "type": "string"
     },
     "model": {
+      "description": "Vendor model name, e.g. \"MockArm S1\". Informational.",
       "type": "string"
     },
     "readable": {
+      "description": "Channels the agent may read. A channel listed here and in `writable` is a read/write channel (an IO cell, a sensor with a setpoint); that is the normal shape, not a duplicate.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/Channel"
       }
     },
     "safety": {
-      "$ref": "#/definitions/SafetyEnvelope"
+      "description": "The limits the device will enforce, whatever an agent asks for.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/SafetyEnvelope"
+        }
+      ]
     },
     "tags": {
       "description": "Natural-language knowledge the announcement says users (or an interviewing agent) write into the driver. Preserved verbatim.",
@@ -44,6 +53,7 @@
       "type": "string"
     },
     "writable": {
+      "description": "Channels the agent may write. The device enforces each channel's declared `range` and any `safety.channel_limits` entry on write.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/Channel"

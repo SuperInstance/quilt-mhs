@@ -362,3 +362,231 @@ fn laser_out_of_range_rejected() {
 fn laser_state_helper_works() {
     let _ = mock_laser_state();
 }
+
+// ── disturb: operator-side physics injection ────────────────────────
+//
+// `MockMHS::disturb` is how a scenario makes the world misbehave — a lock
+// breaks, a chamber overheats — without asking the envelope for permission.
+// It is deliberately NOT on the MhsClient trait: an agent that could call
+// it could step around every limit the device enforces.
+
+use quilt_mhs::mhs::mock::JournalEntry;
+
+/// Everything the mock holds except its journal — every device's values,
+/// latch and last-write times, the grants and the clock — as one
+/// comparable string. A refused call may journal (a read does); nothing it
+/// refuses may change the lab itself.
+fn lab_fingerprint(m: &MockMHS) -> String {
+    let mut lab = m.clone();
+    lab.journal.clear();
+    format!("{lab:?}")
+}
+
+#[test]
+fn disturb_breaks_the_laser_lock_and_a_read_sees_it() {
+    let mut m = MockMHS::new();
+    let laser = "mock-laser-01".to_string();
+    // The lock is held (2 = locked) …
+    m.disturb(&laser, "lock.state", MhsValue::Float(2.0))
+        .unwrap();
+    assert_eq!(
+        m.read(&laser, "lock.state").unwrap().value,
+        MhsValue::Float(2.0)
+    );
+    // … and no command could have put it there: the channel is readable-only.
+    assert!(matches!(
+        m.write(&laser, "lock.state", MhsValue::Float(0.0)),
+        Err(MhsError::Unknown(_))
+    ));
+    // Then the world takes the lock away (0 = unlocked).
+    let sample = m
+        .disturb(&laser, "lock.state", MhsValue::Float(0.0))
+        .unwrap();
+    assert_eq!(sample.device, laser);
+    assert_eq!(sample.channel, "lock.state");
+    assert_eq!(sample.value, MhsValue::Float(0.0));
+    assert_eq!(
+        sample.t, m.clock,
+        "a disturbance is stamped with the device clock"
+    );
+    assert_eq!(
+        m.read(&laser, "lock.state").unwrap().value,
+        MhsValue::Float(0.0)
+    );
+}
+
+#[test]
+fn disturb_reaches_a_readable_channel_and_ignores_the_envelope() {
+    let mut m = MockMHS::new();
+    let inc = "mock-incubator-01".to_string();
+    // chamber.temperature is readable-only: physics moves it, commands cannot.
+    assert_eq!(
+        m.read(&inc, "chamber.temperature").unwrap().value,
+        MhsValue::Float(37.0)
+    );
+    assert!(matches!(
+        m.write(&inc, "chamber.temperature", MhsValue::Float(45.0)),
+        Err(MhsError::Unknown(_))
+    ));
+    m.disturb(&inc, "chamber.temperature", MhsValue::Float(45.0))
+        .unwrap();
+    assert_eq!(
+        m.read(&inc, "chamber.temperature").unwrap().value,
+        MhsValue::Float(45.0)
+    );
+    // The envelope is not consulted: 120 °C is far outside the declared
+    // 5..50 range, but a heater fault does not ask. The same value, commanded,
+    // is refused.
+    m.disturb(&inc, "chamber.temperature", MhsValue::Float(120.0))
+        .unwrap();
+    assert_eq!(
+        m.read(&inc, "chamber.temperature").unwrap().value,
+        MhsValue::Float(120.0)
+    );
+    assert!(matches!(
+        m.write(&inc, "chamber.setpoint", MhsValue::Float(120.0)),
+        Err(MhsError::SafetyViolation(..))
+    ));
+}
+
+#[test]
+fn disturb_refuses_unknown_devices_channels_and_non_values() {
+    let mut m = MockMHS::new();
+    let laser = "mock-laser-01".to_string();
+    let before = lab_fingerprint(&m);
+
+    let e = m
+        .disturb(
+            &"mock-laser-99".to_string(),
+            "lock.state",
+            MhsValue::Float(0.0),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&e, MhsError::Unknown(what) if what == "mock-laser-99"),
+        "{e:?}"
+    );
+
+    let e = m
+        .disturb(&laser, "lock.mode", MhsValue::Float(0.0))
+        .unwrap_err();
+    assert!(
+        matches!(&e, MhsError::Unknown(what) if what.contains("lock.mode")),
+        "{e:?}"
+    );
+
+    // Physics can put an out-of-range number on a channel; it cannot put a
+    // string where a number belongs, and NaN is never a reading.
+    for bad in [MhsValue::Float(f64::NAN), MhsValue::Str("unlocked".into())] {
+        let e = m.disturb(&laser, "lock.state", bad.clone()).unwrap_err();
+        assert!(matches!(e, MhsError::BadValue(_)), "{bad:?}: {e:?}");
+    }
+
+    assert_eq!(
+        lab_fingerprint(&m),
+        before,
+        "a refused disturb changes nothing"
+    );
+    assert!(
+        !m.journal
+            .iter()
+            .any(|e| matches!(e, JournalEntry::Disturb { .. })),
+        "a refused disturb is not journaled"
+    );
+}
+
+#[test]
+fn a_disturbance_is_journaled_as_a_disturbance_and_is_not_a_write() {
+    let mut m = MockMHS::new();
+    let laser = "mock-laser-01".to_string();
+    let writes = m.write_count();
+    m.disturb(&laser, "lock.state", MhsValue::Float(1.0))
+        .unwrap();
+    assert_eq!(m.write_count(), writes, "a disturbance is not a command");
+    assert_eq!(
+        m.journal.last(),
+        Some(&JournalEntry::Disturb {
+            device: laser.clone(),
+            channel: "lock.state".to_string(),
+            value: MhsValue::Float(1.0),
+            t: 0.0,
+        })
+    );
+}
+
+#[test]
+fn a_disturbance_neither_consumes_nor_resets_the_write_rate_window() {
+    // joint1.target accepts 10 commands per second: one every 0.1 s.
+    let mut m = MockMHS::new();
+    let arm = "mock-arm-01".to_string();
+    m.write(&arm, "joint1.target", MhsValue::Float(5.0))
+        .unwrap();
+    m.disturb(&arm, "joint1.target", MhsValue::Float(7.0))
+        .unwrap();
+    assert_eq!(
+        m.read(&arm, "joint1.target").unwrap().value,
+        MhsValue::Float(7.0)
+    );
+    // The disturbance did not reset the window: a command right after the
+    // earlier one is still too soon.
+    assert!(matches!(
+        m.write(&arm, "joint1.target", MhsValue::Float(8.0)),
+        Err(MhsError::SafetyViolation(..))
+    ));
+    m.tick(0.2).unwrap();
+    m.write(&arm, "joint1.target", MhsValue::Float(8.0))
+        .unwrap();
+
+    // Nor does it open one: a channel that was only ever disturbed accepts
+    // its first command immediately.
+    let mut m = MockMHS::new();
+    let scope = "mock-microscope-01".to_string();
+    m.disturb(&scope, "stage.x_target", MhsValue::Float(1.0))
+        .unwrap();
+    m.write(&scope, "stage.x_target", MhsValue::Float(2.0))
+        .unwrap();
+    assert_eq!(
+        m.read(&scope, "stage.x_target").unwrap().value,
+        MhsValue::Float(2.0)
+    );
+}
+
+#[test]
+fn physics_still_happens_on_a_latched_device() {
+    let mut m = MockMHS::new();
+    let laser = "mock-laser-01".to_string();
+    m.abort(&laser, "operator estop").unwrap();
+    assert!(matches!(
+        m.write(&laser, "piezo.target", MhsValue::Float(10.0)),
+        Err(MhsError::Aborted(_))
+    ));
+
+    // The latch stops commands, not reality: the lock drops while latched …
+    m.disturb(&laser, "lock.state", MhsValue::Float(0.0))
+        .unwrap();
+    assert_eq!(
+        m.read(&laser, "lock.state").unwrap().value,
+        MhsValue::Float(0.0)
+    );
+    // … and so does a value no command could land, on a writable channel.
+    m.disturb(&laser, "piezo.target", MhsValue::Float(120.0))
+        .unwrap();
+    assert_eq!(
+        m.read(&laser, "piezo.target").unwrap().value,
+        MhsValue::Float(120.0)
+    );
+
+    // Commands are still refused, and the latch is exactly as it was.
+    assert!(matches!(
+        m.write(&laser, "piezo.target", MhsValue::Float(10.0)),
+        Err(MhsError::Aborted(_))
+    ));
+    m.clear_abort(&laser).unwrap();
+    assert_eq!(
+        m.read(&laser, "piezo.target").unwrap().value,
+        MhsValue::Float(120.0),
+        "clearing the latch does not undo the disturbance"
+    );
+    m.write(&laser, "piezo.target", MhsValue::Float(10.0))
+        .unwrap();
+}

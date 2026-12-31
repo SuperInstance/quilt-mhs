@@ -28,72 +28,128 @@ pub type HandId = String;
 /// Where a cell's EFFECT/VIEW actually lands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceBinding {
+    /// The device the channel lives on (its `device_id`).
     pub device: DeviceId,
+    /// The channel on that device; every EFFECT on the bound cell becomes
+    /// a write here, every VIEW a read.
     pub channel: String,
     /// True when the channel is writable (EFFECT-capable). Readable-only
     /// bindings are VIEW cells (sensors).
     pub effect_capable: bool,
+    /// True when the device declares the channel destructive: an EFFECT
+    /// on the bound cell is refused until a grant is held
+    /// ([`QuiltMhsAdapter::grant`]). Always false for read-only bindings.
     pub destructive: bool,
 }
 
+/// The adapter's record for one quilt cell: its value, its outbound links,
+/// the device channel it is bound to (if any), and the hands it serves.
+/// Private to the adapter's bookkeeping; the laws in `tests/laws.rs`
+/// observe it only through [`QuiltMhsAdapter`]'s methods and journal.
 #[derive(Debug, Clone)]
 pub struct Cell {
+    /// The cell's current value. For device-bound cells this is the last
+    /// value read or written, not a live reading.
     pub value: MhsValue,
     /// outbound links a → b
     pub links: BTreeSet<String>,
+    /// The device channel this cell addresses, or `None` for a local cell.
     pub binding: Option<DeviceBinding>,
+    /// Hands (curators) this cell serves; counted by super-relevance.
     pub hands: BTreeSet<HandId>,
 }
 
 /// One adapter-side opcode event (append-only journal; TICK_monotonicity
 /// and forget-completeness are observable from outside through it).
+///
+/// The events are the adapter's *intent and outcome* record: a `Bind` is
+/// journaled only when it changed something (the second identical BIND
+/// journals nothing), an `EffectDevice` only when the device accepted the
+/// write, a `ReleaseGrant` only when a holder really let go.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum OpEvent {
+    /// A local cell was bound to a value.
     Bind {
+        /// The cell's name.
         name: String,
+        /// The value it was bound to.
         value: MhsValue,
     },
+    /// A cell was bound to a device channel.
     BindDevice {
+        /// The cell's name.
         name: String,
+        /// The device the channel lives on.
         device: DeviceId,
+        /// The channel the cell now addresses.
         channel: String,
     },
+    /// A link was added from one cell to another.
     Link {
+        /// The source cell.
         from: String,
+        /// The target cell.
         to: String,
     },
+    /// EFFECT was requested on a cell (journaled after every propagated
+    /// write landed; a rejected EFFECT journals no `Effect`).
     Effect {
+        /// The cell the EFFECT was issued on.
         name: String,
+        /// The value it was asked to take.
         value: MhsValue,
     },
+    /// An EFFECT reached a device channel and the device accepted it.
     EffectDevice {
+        /// The bound cell whose EFFECT caused the write.
         name: String,
+        /// The device written to.
         device: DeviceId,
+        /// The channel written to.
         channel: String,
+        /// The value the device accepted.
         value: MhsValue,
     },
+    /// VIEW was taken on a cell.
     View {
+        /// The cell viewed.
         name: String,
     },
+    /// TICK advanced the clock.
     Tick {
+        /// The step size in seconds.
         dt: f64,
+        /// The adapter clock after the step.
         t: f64,
     },
+    /// An interlock grant was taken on a destructive channel.
     Grant {
+        /// The device the channel lives on.
         device: DeviceId,
+        /// The destructive channel the grant covers.
         channel: String,
+        /// The cell attributed as holder of the grant.
         held_by: String,
     },
+    /// A holder released its grant on a channel.
     ReleaseGrant {
+        /// The device the channel lives on.
         device: DeviceId,
+        /// The channel the grant covered.
         channel: String,
+        /// The cell that held the grant.
         held_by: String,
     },
+    /// A device was aborted (safety teardown).
     Abort {
+        /// The device that was aborted.
         device: DeviceId,
+        /// Why, as reported by the device.
         reason: String,
     },
+    /// A cell was forgotten.
     Forget {
+        /// The cell that was removed.
         name: String,
     },
 }
@@ -101,25 +157,58 @@ pub enum OpEvent {
 /// Receipt for a FORGET — everything that teardown removed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ForgetReceipt {
+    /// The cell that was forgotten.
     pub cell: String,
+    /// Outbound links removed from the cell plus inbound links other cells
+    /// had to it.
     pub links_removed: usize,
+    /// Grants this cell held and lost through the forget.
     pub grants_released: usize,
+    /// Devices aborted because this cell was the last holder of a grant on
+    /// them (the FORGET safety default, A-10).
     pub devices_aborted: Vec<DeviceId>,
 }
 
 /// The quilt→MHS adapter. Generic over the [`MhsClient`] port; today you
 /// use [`crate::mhs::mock::MockMHS`], tomorrow the real SDK behind the
 /// same trait.
+///
+/// `Debug` reports counts (bound devices, cells, clock, grants), never the
+/// transport or the cell values: an adapter's debug output ends up in
+/// logs, and a transport may hold connections or credentials.
 pub struct QuiltMhsAdapter<C: MhsClient> {
     client: C,
     cells: BTreeMap<String, Cell>,
     /// interlock grants: (device, channel) → cell(s) holding it
     grants: BTreeMap<(DeviceId, String), BTreeSet<String>>,
+    /// The adapter's clock, in seconds. Advances only through
+    /// [`QuiltMhsAdapter::tick`] (TICK_monotonicity).
     pub clock: f64,
+    /// Every opcode event since construction, in order ([`OpEvent`]).
+    /// Append-only; the laws are checked against it.
     pub journal: Vec<OpEvent>,
 }
 
+impl<C: MhsClient> std::fmt::Debug for QuiltMhsAdapter<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bound_devices: BTreeSet<&DeviceId> = self
+            .cells
+            .values()
+            .filter_map(|c| c.binding.as_ref())
+            .map(|b| &b.device)
+            .collect();
+        f.debug_struct("QuiltMhsAdapter")
+            .field("bound_devices", &bound_devices.len())
+            .field("cells", &self.cells.len())
+            .field("clock", &self.clock)
+            .field("grants", &self.grants.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<C: MhsClient> QuiltMhsAdapter<C> {
+    /// Build an adapter over a transport. The clock starts at 0 and the
+    /// journal is empty; the transport is used as given, not reset.
     pub fn new(client: C) -> Self {
         QuiltMhsAdapter {
             client,
@@ -476,7 +565,12 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
                 held_by: name.to_string(),
             });
             if holders.is_empty() {
-                // last interlock forgotten → safety teardown
+                // Last interlock forgotten → safety teardown. The transport
+                // is told to drop the grant BEFORE the abort: an abort that
+                // left the device's grant set intact would let a destructive
+                // write through, with no new grant, the moment an operator
+                // cleared the latch.
+                self.client.release_grant(device, channel)?;
                 let receipt_ab = self.client.abort(device, "last interlock forgotten")?;
                 self.grants.remove(&(device.clone(), channel.clone()));
                 receipt.devices_aborted.push(device.clone());
@@ -522,10 +616,16 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
 
     // ---- pass-throughs -----------------------------------------------------
 
+    /// Devices visible on the transport ([`MhsClient::discover`]). The
+    /// adapter does not track devices itself; this asks the transport.
     pub fn discover(&mut self) -> MhsResult<Vec<DeviceId>> {
         self.client.discover()
     }
 
+    /// A device's manifest, straight from the transport
+    /// ([`MhsClient::manifest`]). Not cached: the device's answer is
+    /// returned every time, so a device that changes its envelope mid-run
+    /// is visible here.
     pub fn manifest(&mut self, device: &DeviceId) -> MhsResult<DeviceManifest> {
         self.client.manifest(device)
     }

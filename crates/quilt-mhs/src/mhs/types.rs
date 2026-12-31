@@ -4,9 +4,16 @@
 //! (`A-n` in `MHS-SPEC-WATCH.md`). When the real spec lands, these types are
 //! the ONLY thing that changes; the ports (`client::MhsClient`,
 //! `device::QuiltDeviceProfile`) are stable.
+//!
+//! Two things in here are ours rather than the spec's, and both exist
+//! because a manifest is only a safety envelope if it is internally
+//! consistent: [`DeviceManifest::validate`] checks the rules that make an
+//! envelope enforceable, and [`MhsValue::from_json`] / [`MhsValue::to_json`]
+//! convert between the wire-shaped enum and plain JSON for humans, CLIs
+//! and agents.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A scalar value crossing the MHS boundary. Deliberately tiny: the press
 /// surface is "read" (get temperature) / "write" (set temperature) style
@@ -14,19 +21,96 @@ use std::collections::BTreeMap;
 /// inventing container semantics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum MhsValue {
+    /// No value: a channel that has never been written, or a local cell
+    /// before its first bind. Not a number — every channel kind refuses
+    /// a `Null` write.
     Null,
+    /// A boolean. Shutter open/closed, scram, enable.
     Bool(bool),
+    /// A signed integer. [`MhsValue::from_json`] picks this variant
+    /// whenever a JSON number is written without a fraction or exponent
+    /// and fits in `i64` (`65` is `Int`; `65.0` is `Float`).
     Int(i64),
+    /// A floating-point number. The envelope refuses non-finite floats
+    /// (NaN, ±∞) at the write boundary: NaN compares false against every
+    /// bound, so it slips past any check phrased as "greater than the
+    /// limit", and once it reaches a device clock or a lagging channel it
+    /// never leaves.
     Float(f64),
+    /// Free text. Sample IDs, log lines, operator notes.
     Str(String),
 }
 
 impl MhsValue {
+    /// The numeric view of this value: `Int` widened to `f64` (exact up
+    /// to 2^53), `Float` as-is, `None` for everything else. This is what
+    /// the envelope range-checks. It is `None` for `Null`, so a `Null`
+    /// write to a ranged channel is refused by the channel's
+    /// [`ChannelKind`] check rather than by its range.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             MhsValue::Int(i) => Some(*i as f64),
             MhsValue::Float(f) => Some(*f),
             _ => None,
+        }
+    }
+
+    /// Interpret plain JSON as an MHS value — the human-facing inverse of
+    /// the externally tagged wire form (`{"Float": 65.0}`), for CLIs,
+    /// agents and config files that would rather write `65.0`.
+    ///
+    /// A number becomes [`MhsValue::Int`] when it is an integer that fits
+    /// `i64`, and [`MhsValue::Float`] otherwise; the spelling is kept
+    /// (`65` → `Int(65)`, `65.0` → `Float(65.0)`, `65.5` → `Float(65.5)`).
+    /// Strings, booleans and null map one-to-one. Arrays and objects have
+    /// no MHS representation and are rejected with
+    /// [`MhsError::BadValue`], as is any non-finite number
+    /// (`serde_json::Number` cannot hold one, so this guard only fires on
+    /// a hand-built value).
+    pub fn from_json(v: serde_json::Value) -> MhsResult<MhsValue> {
+        match v {
+            serde_json::Value::Null => Ok(MhsValue::Null),
+            serde_json::Value::Bool(b) => Ok(MhsValue::Bool(b)),
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    return Ok(MhsValue::Int(i));
+                }
+                match n.as_f64() {
+                    Some(f) if f.is_finite() => Ok(MhsValue::Float(f)),
+                    _ => Err(MhsError::BadValue(format!(
+                        "number {n} is not a finite value"
+                    ))),
+                }
+            }
+            serde_json::Value::String(s) => Ok(MhsValue::Str(s)),
+            serde_json::Value::Array(a) => Err(MhsError::BadValue(format!(
+                "arrays are not MHS values ({} elements)",
+                a.len()
+            ))),
+            serde_json::Value::Object(o) => Err(MhsError::BadValue(format!(
+                "objects are not MHS values ({} keys)",
+                o.len()
+            ))),
+        }
+    }
+
+    /// The inverse of [`MhsValue::from_json`]: this value as plain JSON
+    /// (`Int(65)` → `65`, `Str("x")` → `"x"`, `Null` → `null`).
+    ///
+    /// Infallible by signature, with one documented loss: a non-finite
+    /// `Float` has no JSON representation (`serde_json::Number` cannot
+    /// hold NaN or ±∞) and becomes `null`. The envelope refuses such
+    /// values at the write boundary, so this only arises for a value
+    /// constructed by hand and never sent to a device.
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            MhsValue::Null => serde_json::Value::Null,
+            MhsValue::Bool(b) => serde_json::Value::Bool(*b),
+            MhsValue::Int(i) => serde_json::Value::Number((*i).into()),
+            MhsValue::Float(f) => serde_json::Number::from_f64(*f)
+                .map(serde_json::Value::Number)
+                .unwrap_or(serde_json::Value::Null),
+            MhsValue::Str(s) => serde_json::Value::String(s.clone()),
         }
     }
 }
@@ -82,6 +166,9 @@ impl ChannelKind {
     }
 
     /// May a channel of this kind carry a `range` or a channel limit?
+    /// Only [`ChannelKind::Number`] and [`ChannelKind::Enum`] may; a
+    /// range on a boolean or a text channel is a typo or a misunderstanding,
+    /// and would silently never fire.
     pub fn is_ranged(&self) -> bool {
         matches!(self, ChannelKind::Number | ChannelKind::Enum)
     }
@@ -142,16 +229,30 @@ pub struct SafetyEnvelope {
 /// what it can measure, what can be adjusted, which limits are enforced,
 /// plus the natural-language `tags` the announcement describes (e.g. the
 /// weight of a robot arm, stored as text rather than code).
+///
+/// A manifest is a claim; [`DeviceManifest::validate`] is how you check the
+/// claim is internally consistent before trusting it as an envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DeviceManifest {
+    /// Stable device identifier, unique on the transport, e.g.
+    /// `mock-arm-01`. Every `Command`, `Sample` and `AbortReceipt` names
+    /// the device by this string.
     pub device_id: DeviceId,
+    /// Vendor model name, e.g. "MockArm S1". Informational.
     pub model: String,
+    /// Firmware version string. Informational.
     pub firmware: String,
     /// Natural-language knowledge the announcement says users (or an
     /// interviewing agent) write into the driver. Preserved verbatim.
     pub tags: Vec<String>,
+    /// Channels the agent may read. A channel listed here and in
+    /// `writable` is a read/write channel (an IO cell, a sensor with a
+    /// setpoint); that is the normal shape, not a duplicate.
     pub readable: Vec<Channel>,
+    /// Channels the agent may write. The device enforces each channel's
+    /// declared `range` and any `safety.channel_limits` entry on write.
     pub writable: Vec<Channel>,
+    /// The limits the device will enforce, whatever an agent asks for.
     pub safety: SafetyEnvelope,
     /// Transport identifier for the current session, e.g. "mock", "mcp",
     /// "cli", "code-files". The announcement names MCP, CLI, and code files
@@ -159,11 +260,329 @@ pub struct DeviceManifest {
     pub transport: String,
 }
 
+impl DeviceManifest {
+    /// Check that this manifest is a *trustworthy* envelope: that every
+    /// limit it declares is well-formed, points at a real channel, and
+    /// covers every channel an agent can drive. Run it on every manifest
+    /// before binding anything to the device — a manifest that fails is
+    /// not a weaker envelope, it is a hazard that looks like one.
+    ///
+    /// Returns the first violation, checking in this order:
+    ///
+    /// 1. identity: [`ManifestError::EmptyDeviceId`],
+    ///    [`ManifestError::EmptyTransport`];
+    /// 2. uniqueness: [`ManifestError::DuplicateChannel`] within `readable`
+    ///    or within `writable`;
+    /// 3. each declared range: [`ManifestError::UnrangedKind`] then
+    ///    [`ManifestError::BadRange`];
+    /// 4. the envelope tables: [`ManifestError::BadLimit`] /
+    ///    [`ManifestError::BadRateLimit`] (well-formed), then
+    ///    [`ManifestError::UnknownLimitChannel`] (names a declared channel)
+    ///    and [`ManifestError::UnknownRateLimitChannel`] (names a writable
+    ///    channel), then [`ManifestError::UnrangedKind`];
+    /// 5. coverage: [`ManifestError::UnenforcedWritable`] for every
+    ///    writable number channel;
+    /// 6. interlock: [`ManifestError::DestructiveUnguarded`];
+    /// 7. agreement: [`ManifestError::LimitOutsideRange`].
+    ///
+    /// Well-formedness is checked before cross-references on purpose: a
+    /// malformed limit is reported as such even when it also names an
+    /// unknown channel, because the first is the typo that explains the
+    /// second.
+    pub fn validate(&self) -> Result<(), ManifestError> {
+        if self.device_id.trim().is_empty() {
+            return Err(ManifestError::EmptyDeviceId);
+        }
+        if self.transport.trim().is_empty() {
+            return Err(ManifestError::EmptyTransport);
+        }
+
+        // The same name in both lists is a read/write channel. Only a
+        // repeat WITHIN one list is a duplicate.
+        for list in [&self.readable, &self.writable] {
+            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            for ch in list {
+                if !seen.insert(ch.name.as_str()) {
+                    return Err(ManifestError::DuplicateChannel(ch.name.clone()));
+                }
+            }
+        }
+
+        for ch in self.readable.iter().chain(self.writable.iter()) {
+            if let Some(range) = ch.range {
+                if !ch.kind.is_ranged() {
+                    return Err(ManifestError::UnrangedKind {
+                        channel: ch.name.clone(),
+                        kind: ch.kind,
+                    });
+                }
+                if !sane_interval(range) {
+                    return Err(ManifestError::BadRange {
+                        channel: ch.name.clone(),
+                        range,
+                    });
+                }
+            }
+        }
+
+        for (channel, limit) in &self.safety.channel_limits {
+            if !sane_interval(*limit) {
+                return Err(ManifestError::BadLimit {
+                    channel: channel.clone(),
+                    limit: *limit,
+                });
+            }
+            let ch = self
+                .declared_channel(channel)
+                .ok_or_else(|| ManifestError::UnknownLimitChannel(channel.clone()))?;
+            if !ch.kind.is_ranged() {
+                return Err(ManifestError::UnrangedKind {
+                    channel: channel.clone(),
+                    kind: ch.kind,
+                });
+            }
+        }
+
+        for (channel, hz) in &self.safety.max_write_rate_hz {
+            if !(hz.is_finite() && *hz >= 0.0) {
+                return Err(ManifestError::BadRateLimit {
+                    channel: channel.clone(),
+                    hz: *hz,
+                });
+            }
+            if self.writable_channel(channel).is_none() {
+                return Err(ManifestError::UnknownRateLimitChannel(channel.clone()));
+            }
+        }
+
+        for ch in &self.writable {
+            if ch.kind == ChannelKind::Number
+                && ch.range.is_none()
+                && !self.safety.channel_limits.contains_key(&ch.name)
+            {
+                return Err(ManifestError::UnenforcedWritable {
+                    channel: ch.name.clone(),
+                });
+            }
+        }
+
+        if !self.safety.destructive_requires_grant {
+            if let Some(ch) = self
+                .readable
+                .iter()
+                .chain(self.writable.iter())
+                .find(|c| c.destructive)
+            {
+                return Err(ManifestError::DestructiveUnguarded {
+                    channel: ch.name.clone(),
+                });
+            }
+        }
+
+        for (channel, limit) in &self.safety.channel_limits {
+            if let Some(range) = self.declared_channel(channel).and_then(|c| c.range) {
+                if limit.0 < range.0 || limit.1 > range.1 {
+                    return Err(ManifestError::LimitOutsideRange {
+                        channel: channel.clone(),
+                    });
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The writable channel named `name`, if the manifest has one. Write
+    /// rates are indexed by writable channels only — a rate on a channel
+    /// nobody can write is meaningless.
+    fn writable_channel(&self, name: &str) -> Option<&Channel> {
+        self.writable.iter().find(|c| c.name == name)
+    }
+
+    /// The channel named `name` in either list, preferring the writable
+    /// entry when a read/write channel is listed twice. Limits are indexed
+    /// this way: a limit on a readable-only channel is inert, not unsafe.
+    fn declared_channel(&self, name: &str) -> Option<&Channel> {
+        self.writable_channel(name)
+            .or_else(|| self.readable.iter().find(|c| c.name == name))
+    }
+}
+
+/// `[lo, hi]` with both bounds finite and `lo <= hi`. A non-finite bound
+/// or an inverted interval never contains what its author meant.
+fn sane_interval((lo, hi): (f64, f64)) -> bool {
+    lo.is_finite() && hi.is_finite() && lo <= hi
+}
+
+/// Why a [`DeviceManifest`] cannot be trusted as an envelope — the
+/// violation reported by [`DeviceManifest::validate`].
+///
+/// `#[non_exhaustive]`: validation rules are safety rules and will grow
+/// (Round 2's file loader will add its own). Match with a `_` arm.
+///
+/// `PartialEq` but not `Eq`: several payloads carry the offending `f64`,
+/// and a non-finite value — exactly what [`ManifestError::BadRange`] and
+/// friends exist to report — is not equal to itself. (The compiler enforces
+/// this: `derive(Eq)` is rejected on an `f64` payload.)
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum ManifestError {
+    /// `device_id` is empty (or whitespace). Commands, samples and abort
+    /// receipts all name the device by this string; an empty one cannot
+    /// be routed, and two devices with an empty id are indistinguishable
+    /// to every grant and abort check.
+    EmptyDeviceId,
+    /// `transport` is empty (or whitespace). The transport id is how an
+    /// audit trail says *how* a command reached a device; an empty one
+    /// makes the provenance of every write unanswerable.
+    EmptyTransport,
+    /// The channel is listed twice in `readable` or twice in `writable`.
+    /// Two entries for one name can carry two different ranges, two
+    /// different `destructive` flags — and the enforcement code only ever
+    /// looks at the first.
+    DuplicateChannel(String),
+    /// The channel declares `range = [lo, hi]` with `lo > hi` or a
+    /// non-finite bound. The declaration reads like a limit but is not
+    /// one: an inverted interval contains nothing (every write is
+    /// refused — the channel is dead and the manifest does not say so),
+    /// and a NaN bound compares false against every value, so whether
+    /// writes pass depends on how the check happens to be phrased.
+    BadRange {
+        /// The channel carrying the malformed range.
+        channel: String,
+        /// The offending `[lo, hi]`.
+        range: (f64, f64),
+    },
+    /// `channel_limits` declares `[lo, hi]` for the channel with
+    /// `lo > hi` or a non-finite bound — the same defect as
+    /// [`ManifestError::BadRange`], on the limit the device *enforces*
+    /// rather than the one it merely declares. An inverted interval locks
+    /// the channel; a NaN bound makes enforcement depend on how the check
+    /// is phrased.
+    BadLimit {
+        /// The channel the limit applies to.
+        channel: String,
+        /// The offending `[lo, hi]`.
+        limit: (f64, f64),
+    },
+    /// `max_write_rate_hz` for the channel is negative or non-finite. A
+    /// rate limit is what keeps an agent from hammering a mechanism faster
+    /// than it can move; a NaN limit disables that check silently
+    /// (`NaN > 0.0` is false). Zero is allowed and means "unlimited".
+    BadRateLimit {
+        /// The channel the rate applies to.
+        channel: String,
+        /// The offending rate, in Hz.
+        hz: f64,
+    },
+    /// `channel_limits` names a channel the manifest does not declare in
+    /// either list. A limit keyed by a misspelled name silently protects
+    /// nothing *while looking like it protects the channel whose name was
+    /// intended*.
+    ///
+    /// A limit on a readable-only channel is accepted, unlike a write
+    /// rate ([`ManifestError::UnknownRateLimitChannel`]): it never fires
+    /// (nothing can write the channel, and every writable number channel
+    /// is bounded by [`ManifestError::UnenforcedWritable`] regardless), and
+    /// it carries real information — the sensor's valid reading range.
+    UnknownLimitChannel(String),
+    /// `max_write_rate_hz` names a channel that is not writable. A write
+    /// rate on a channel nobody can write is meaningless, and a rate keyed
+    /// by a misspelled name looks declared and never fires.
+    UnknownRateLimitChannel(String),
+    /// A range or a channel limit is declared on a channel of a kind that
+    /// cannot be ranged (`Bool` or `Text`). The numeric check would never
+    /// fire on a boolean or a string, so the declaration is either a typo
+    /// or a misunderstanding of the channel — and it misleads every reader
+    /// of the manifest into thinking the channel is bounded.
+    UnrangedKind {
+        /// The channel carrying the range or limit.
+        channel: String,
+        /// The channel's kind, which cannot be ranged.
+        kind: ChannelKind,
+    },
+    /// A writable number channel has neither a `range` nor a
+    /// `channel_limits` entry. This is the one omission that is unsafe by
+    /// default: every other gap in a manifest narrows what an agent may
+    /// do, but an unbounded setpoint accepts any number an agent sends.
+    /// Readable channels may be unenforced (nothing writes them), and
+    /// `Bool`/`Text`/`Enum` writables have no numeric axis to bound.
+    UnenforcedWritable {
+        /// The writable number channel with no bound.
+        channel: String,
+    },
+    /// A channel is marked destructive while `destructive_requires_grant`
+    /// is false. The destructive flag is a declaration that a write is
+    /// irreversible; without the grant requirement nothing enforces it,
+    /// and the manifest advertises a hazard it does not guard.
+    DestructiveUnguarded {
+        /// The destructive channel that is not grant-gated.
+        channel: String,
+    },
+    /// The channel declares both a `range` and a `channel_limits` entry,
+    /// and the limit is not inside the range. Both are "enforced", so one
+    /// of them is a typo — and the device will enforce whichever is
+    /// narrower, which is not necessarily the one the vendor meant.
+    LimitOutsideRange {
+        /// The channel whose range and limit disagree.
+        channel: String,
+    },
+}
+
+impl std::fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ManifestError::EmptyDeviceId => write!(f, "device_id is empty"),
+            ManifestError::EmptyTransport => write!(f, "transport is empty"),
+            ManifestError::DuplicateChannel(c) => write!(f, "channel '{c}' is listed twice"),
+            ManifestError::BadRange { channel, range } => {
+                write!(f, "channel '{channel}' has malformed range {range:?}")
+            }
+            ManifestError::BadLimit { channel, limit } => {
+                write!(f, "channel '{channel}' has malformed limit {limit:?}")
+            }
+            ManifestError::BadRateLimit { channel, hz } => {
+                write!(f, "channel '{channel}' has malformed write rate {hz} Hz")
+            }
+            ManifestError::UnknownLimitChannel(c) => write!(
+                f,
+                "channel_limits names '{c}', which no declared channel has"
+            ),
+            ManifestError::UnknownRateLimitChannel(c) => {
+                write!(
+                    f,
+                    "max_write_rate_hz names '{c}', which is not a writable channel"
+                )
+            }
+            ManifestError::UnrangedKind { channel, kind } => {
+                write!(f, "channel '{channel}' is {kind:?} and cannot be ranged")
+            }
+            ManifestError::UnenforcedWritable { channel } => write!(
+                f,
+                "writable number channel '{channel}' has neither a range nor a channel limit"
+            ),
+            ManifestError::DestructiveUnguarded { channel } => write!(
+                f,
+                "destructive channel '{channel}' exists but destructive_requires_grant is false"
+            ),
+            ManifestError::LimitOutsideRange { channel } => write!(
+                f,
+                "channel '{channel}' declares a channel limit outside its range"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
 /// One telemetry sample: a channel value with the device's clock.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Sample {
+    /// The device the sample came from (its `device_id`).
     pub device: DeviceId,
+    /// The channel that was read or written.
     pub channel: String,
+    /// The channel's value after the read or write.
     pub value: MhsValue,
     /// Device-local monotonic time (seconds). TICK_monotonicity holds here:
     /// the device clock only advances.
@@ -175,8 +594,11 @@ pub struct Sample {
 /// device runs without the agent reasoning at every step).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Command {
+    /// Target device (its `device_id`).
     pub device: DeviceId,
+    /// Target channel; must be in the device's `writable` list.
     pub channel: String,
+    /// The value to write; the device enforces its envelope on it.
     pub value: MhsValue,
 }
 
@@ -184,8 +606,16 @@ pub struct Command {
 /// device aborts — partial application is reported, never hidden.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProgramReceipt {
+    /// How many steps the device accepted before it stopped. Zero for a
+    /// program that failed on its first step; equal to the step count
+    /// when `completed` is true.
     pub accepted_steps: usize,
+    /// True when every step was accepted. False means the device aborted
+    /// at step `accepted_steps` (and, on transports that latch, is now
+    /// refusing writes until an operator clears it).
     pub completed: bool,
+    /// Why the program stopped, when `completed` is false; `None` on
+    /// success. The text is the rejected write's error message.
     pub abort_reason: Option<String>,
 }
 
@@ -193,7 +623,10 @@ pub struct ProgramReceipt {
 /// unknown; we record the reason and the device's post-abort state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AbortReceipt {
+    /// The device that was aborted (its `device_id`).
     pub device: DeviceId,
+    /// The caller's reason, recorded verbatim (e.g. "last interlock
+    /// forgotten", "program step rejected").
     pub reason: String,
     /// True when writes are refused until an operator clears the abort.
     pub latched: bool,
@@ -201,7 +634,43 @@ pub struct AbortReceipt {
 
 /// Errors crossing the MHS boundary. Safety violations are first-class:
 /// a rejected write never changes device state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// `#[non_exhaustive]`: the real MHS spec will add kinds — timeouts,
+/// authentication, protocol errors — and a downstream `match` must keep a
+/// catch-all arm so those route somewhere instead of failing to compile
+/// on the day they land. The canonical pattern uses
+/// [`MhsError::is_safety`] for the classes an agent must not retry, and
+/// binds everything else:
+///
+/// ```
+/// use quilt_mhs::mhs::types::{MhsError, MhsValue};
+/// use quilt_mhs::{MhsClient, MockMHS};
+///
+/// let mut client = MockMHS::new();
+/// let arm = "mock-arm-01".to_string();
+/// for degrees in [45.0, 250.0] {
+///     match client.write(&arm, "joint1.target", MhsValue::Float(degrees)) {
+///         Ok(sample) => assert_eq!(sample.value, MhsValue::Float(degrees)),
+///         Err(e) if e.is_safety() => {
+///             // SafetyViolation | GrantRequired | Aborted: the envelope or the
+///             // interlock said no. Sending the same write again cannot
+///             // succeed; change what you are asking for.
+///             assert!(matches!(e, MhsError::SafetyViolation(..)), "{e}");
+///         }
+///         Err(MhsError::Unknown(what)) => panic!("wrong device or channel: {what}"),
+///         Err(e) => {
+///             // BadValue, NotMonotonic, Transport, and every kind a later
+///             // release adds. Transient transport faults live here.
+///             panic!("transport or caller fault: {e}");
+///         }
+///     }
+/// }
+/// ```
+///
+/// Construction is unaffected: every variant below can still be built
+/// by its exact name.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MhsError {
     /// Device or channel does not exist.
     Unknown(String),
@@ -221,6 +690,26 @@ pub enum MhsError {
     Transport(String),
 }
 
+impl MhsError {
+    /// The three classes an agent must NOT retry: the device's envelope
+    /// refused the value ([`MhsError::SafetyViolation`]), the channel is
+    /// destructive and ungranted ([`MhsError::GrantRequired`]), or the
+    /// device is latched after an abort ([`MhsError::Aborted`]). In each
+    /// case the same write sent again is refused again — the recovery is
+    /// a different value, a grant, or an operator, never a re-send.
+    ///
+    /// Everything else is a caller or transport fault: `Transport` may be
+    /// transient, and `Unknown`, `BadValue` and `NotMonotonic` are fixed
+    /// by changing the call, not by repeating it. Which of those applies is
+    /// the caller's decision, which is why they are not classified here.
+    pub fn is_safety(&self) -> bool {
+        matches!(
+            self,
+            MhsError::SafetyViolation(..) | MhsError::GrantRequired(_) | MhsError::Aborted(_)
+        )
+    }
+}
+
 impl std::fmt::Display for MhsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -237,4 +726,22 @@ impl std::fmt::Display for MhsError {
 
 impl std::error::Error for MhsError {}
 
+// Wire transports (Round 2) frame messages as JSON over a byte stream and
+// will use `?` on both of these. The `json:` / `io:` prefix keeps the
+// failure's origin visible in the message, since `Transport` collapses
+// every transport fault into one variant.
+impl From<serde_json::Error> for MhsError {
+    fn from(e: serde_json::Error) -> Self {
+        MhsError::Transport(format!("json: {e}"))
+    }
+}
+
+impl From<std::io::Error> for MhsError {
+    fn from(e: std::io::Error) -> Self {
+        MhsError::Transport(format!("io: {e}"))
+    }
+}
+
+/// Result of any call across the MHS boundary; the error is always
+/// [`MhsError`].
 pub type MhsResult<T> = Result<T, MhsError>;

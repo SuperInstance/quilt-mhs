@@ -94,5 +94,10 @@ the announced shape and is tagged in `MHS-SPEC-WATCH.md`:
 - the **MCP tool names** are ours; the real SDK will name its own;
 - **preflight** is a convenience over the published manifest, not an
   announced primitive;
-- **disturb** is an operator-side simulator affordance and is never on
-  `MhsClient` — physics does not ask the envelope for permission.
+- **disturb** (fault injection) is a simulator/operator affordance. It
+  lives on `MhsClient` with a default of "unsupported" so the scenario
+  runner can drive it through any transport, but with a strict policy:
+  transports facing real hardware MUST NOT implement it, and no
+  agent-facing surface (MCP tools, agent CLI commands) ever exposes it —
+  physics does not ask the envelope for permission, so agents never get
+  to pretend to be physics.

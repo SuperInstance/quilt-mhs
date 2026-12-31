@@ -70,7 +70,9 @@ fn effect_propagates_across_links_to_device() {
 
 // Law 3 — EFFECT_associativity: grouping invariance. Applying the same
 // effect set with different groupings lands identical values on identical
-// channels in identical order.
+// channels in identical order. (The repeated write targets the bath, which
+// has no write-rate limit; the arm's joint is rate-limited to 10 Hz and
+// would rightly refuse two commands at one instant.)
 #[test]
 fn effect_grouping_is_invariant() {
     let mk = |grouping: usize| {
@@ -82,18 +84,18 @@ fn effect_grouping_is_invariant() {
         match grouping {
             0 => {
                 a.effect_batch(vec![
-                    ("arm".into(), MhsValue::Float(5.0)),
                     ("bath".into(), MhsValue::Float(30.0)),
-                    ("arm".into(), MhsValue::Float(6.0)),
+                    ("arm".into(), MhsValue::Float(5.0)),
+                    ("bath".into(), MhsValue::Float(31.0)),
                 ])
                 .unwrap();
             }
             _ => {
-                a.effect_batch(vec![("arm".into(), MhsValue::Float(5.0))])
+                a.effect_batch(vec![("bath".into(), MhsValue::Float(30.0))])
                     .unwrap();
                 a.effect_batch(vec![
-                    ("bath".into(), MhsValue::Float(30.0)),
-                    ("arm".into(), MhsValue::Float(6.0)),
+                    ("arm".into(), MhsValue::Float(5.0)),
+                    ("bath".into(), MhsValue::Float(31.0)),
                 ])
                 .unwrap();
             }
@@ -329,4 +331,59 @@ fn destructive_writes_require_grant() {
     a.grant("grip", &"mock-arm-01".to_string(), "gripper.cmd")
         .unwrap();
     a.effect("grip", MhsValue::Float(1.0)).unwrap();
+}
+
+// FORGET must tear the interlock down AT THE TRANSPORT, not only in the
+// adapter's bookkeeping. Before this test existed, `forget` never called
+// `release_grant`, so after an operator cleared the abort a destructive
+// write was accepted with no new grant.
+#[test]
+fn forget_releases_the_grant_at_the_transport() {
+    let mut a = adapter();
+    a.bind_to_device("grip", &"mock-arm-01".to_string(), "gripper.cmd", &[])
+        .unwrap();
+    a.grant("grip", &"mock-arm-01".to_string(), "gripper.cmd")
+        .unwrap();
+    a.effect("grip", MhsValue::Float(1.0)).unwrap();
+    let r = a.forget("grip").unwrap();
+    assert_eq!(r.grants_released, 1);
+    assert_eq!(r.devices_aborted, vec!["mock-arm-01".to_string()]);
+    // the operator clears the latch — the grant must NOT come back with it
+    a.client_mut()
+        .clear_abort(&"mock-arm-01".to_string())
+        .unwrap();
+    let e = a
+        .client_mut()
+        .write(
+            &"mock-arm-01".to_string(),
+            "gripper.cmd",
+            MhsValue::Float(1.0),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, MhsError::GrantRequired(_)),
+        "a cleared abort must not resurrect a forgotten grant: {e:?}"
+    );
+    // and a non-destructive write works again — only the interlock was torn down
+    a.client_mut()
+        .write(
+            &"mock-arm-01".to_string(),
+            "joint1.target",
+            MhsValue::Float(1.0),
+        )
+        .unwrap();
+}
+
+// An abort is a teardown of every interlock on the device, whoever calls it.
+#[test]
+fn abort_drops_every_grant_on_the_device() {
+    let mut m = MockMHS::new();
+    let arm = "mock-arm-01".to_string();
+    m.hold_grant(&arm, "gripper.cmd").unwrap();
+    m.abort(&arm, "estop").unwrap();
+    m.clear_abort(&arm).unwrap();
+    let e = m
+        .write(&arm, "gripper.cmd", MhsValue::Float(1.0))
+        .unwrap_err();
+    assert!(matches!(e, MhsError::GrantRequired(_)), "{e:?}");
 }

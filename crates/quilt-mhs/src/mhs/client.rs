@@ -10,7 +10,8 @@
 
 use crate::mhs::types::*;
 
-/// The MHS client port, modeled on the announced surface (2026-08-27):
+/// The port every MHS transport implements — the one contract the rest of
+/// the crate is built on. Modeled on the announced surface (2026-08-27):
 ///
 /// - **Discovery**: "each device discoverable in a standard format, so that
 ///   devices and agents can find each other and communicate across
@@ -25,12 +26,73 @@ use crate::mhs::types::*;
 /// Intentionally synchronous — quilt's engine is sync at the core and
 /// async happens at the boundary (quilt-rust architecture note). Real
 /// transports wrap this trait and block, spawn, or await as they please.
+///
+/// # The six required methods
+///
+/// Every transport implements these; there is no default:
+///
+/// - [`MhsClient::discover`] — the device ids this transport can reach.
+/// - [`MhsClient::manifest`] — a device's reference file (identity,
+///   channels, tags, enforced limits), exactly as the device declares it.
+/// - [`MhsClient::read`] — one channel's current value with the device
+///   clock.
+/// - [`MhsClient::write`] — enforce the envelope, then land the value and
+///   return the resulting sample.
+/// - [`MhsClient::run_program`] — run the steps in order; all-or-abort.
+/// - [`MhsClient::abort`] — latch one device against further writes.
+///
+/// # The three provided methods
+///
+/// Each has a default a transport overrides when it can do better:
+///
+/// - [`MhsClient::hold_grant`] and [`MhsClient::release_grant`] — the
+///   interlock for destructive channels (A-7). Default: refuse, with
+///   [`MhsError::Transport`]. A transport with no grant surface must also
+///   refuse destructive *writes* — it may not accept them ungranted.
+/// - [`MhsClient::poll`] — advance the device's own control loop by `dt`
+///   seconds (A-8). Default: refuse, with [`MhsError::Transport`]; the
+///   adapter treats that as "device time advances elsewhere" and keeps its
+///   own clock.
+///
+/// # The guarantees each implementation must honor
+///
+/// 1. **Reads are pure.** [`MhsClient::read`] never changes device state,
+///    never advances the device clock, and never journals. Two reads with
+///    no write between them return the same value.
+/// 2. **A rejected write changes nothing.** When [`MhsClient::write`]
+///    returns [`Err`], the channel's value, the device clock and every
+///    rate-limit bookkeeping entry are exactly as they were. There is no
+///    "clamp and accept": an out-of-limit value is refused, never adjusted.
+/// 3. **The envelope is checked before the interlock, in a fixed order.**
+///    Mirror the order of `MockDevice::enforce` in `mhs::mock`, which the
+///    conformance suite pins:
+///    1. device latched after an abort → [`MhsError::Aborted`];
+///    2. channel exists and is writable → [`MhsError::Unknown`];
+///    3. value is sane for the channel's [`ChannelKind`] (non-finite
+///       numbers and wrong-shaped values) → [`MhsError::BadValue`];
+///    4. inside the declared range, the enforced channel limit and the
+///       write rate → [`MhsError::SafetyViolation`];
+///    5. destructive and ungranted → [`MhsError::GrantRequired`].
+///
+///    Steps 3–4 run before step 5 on purpose: an out-of-limit value is
+///    wrong no matter who is asking, and answering "get a grant" when the
+///    real problem is "250 µL overflows the well" sends the agent down the
+///    wrong recovery path.
+///
+/// # New transports
+///
+/// Any new transport must pass [`crate::mhs::conformance::run_conformance`]
+/// before it is trusted; the checks marked (A-n) encode assumptions and may
+/// legitimately disagree with a real SDK, the rest may not.
 pub trait MhsClient {
-    /// List devices visible on this transport.
+    /// List devices visible on this transport (A-3: a finite list, not a
+    /// subscription).
     fn discover(&mut self) -> MhsResult<Vec<DeviceId>>;
 
     /// Fetch a device's reference-file manifest (characteristics,
-    /// channels, tags, enforced safety limits).
+    /// channels, tags, enforced safety limits). The manifest is the
+    /// device's own claim; callers that bind to it should run
+    /// [`DeviceManifest::validate`] first.
     fn manifest(&mut self, device: &DeviceId) -> MhsResult<DeviceManifest>;
 
     /// Read one channel; returns a telemetry sample. Reads must be pure:
@@ -59,7 +121,7 @@ pub trait MhsClient {
         ))
     }
 
-    /// Release a previously held grant (A-7).
+    /// Release a previously held grant (A-7). Default: unsupported.
     fn release_grant(&mut self, _device: &DeviceId, _channel: &str) -> MhsResult<()> {
         Err(MhsError::Transport(
             "grants unsupported on this transport".into(),
