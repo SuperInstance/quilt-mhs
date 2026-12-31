@@ -695,6 +695,51 @@ fn a_wire_server_that_cannot_start_or_answer_is_a_transport_error() {
     }
 }
 
+/// A transport this process is asked to SERVE is checked first (F2).
+/// `--wire` hands `serve`/`mcp` whatever its child declares, and a peer
+/// trusts the manifest it reads: so a device publishing a manifest that
+/// would not be served is refused at startup, naming the device, rather
+/// than served. A transport that publishes a valid one is served.
+#[test]
+#[cfg(unix)]
+fn a_served_wire_transport_is_validated_before_it_is_served() {
+    // Two canned answers in the order the client asks: `discover`, then
+    // `manifest`. The manifest is the F4 hole — a writable enum with no
+    // bound, so an index of any size is a legal write.
+    let bad_manifest = r#"{"device_id":"bad-01","model":"x","firmware":"0","tags":[],"readable":[],"writable":[{"name":"stage.mode","writable":true,"kind":"enum"}],"safety":{"channel_limits":{},"max_write_rate_hz":{},"destructive_requires_grant":true,"abort_supported":true},"transport":"test"}"#;
+    let bad = TempScript::new(
+        "bad-manifest-server",
+        &format!(
+            "read -r _line\nprintf '%s\\n' '{{\"id\":1,\"ok\":true,\"result\":[\"bad-01\"]}}'\nread -r _line\nprintf '%s\\n' '{{\"id\":2,\"ok\":true,\"result\":{bad_manifest}}}'\n"
+        ),
+    );
+    for command in ["serve", "mcp"] {
+        let message = refused(&run(&[command, "--wire", bad.name()]), "transport");
+        assert!(message.contains("bad-01"), "{command}: {message}");
+        assert!(
+            message.contains("publishes an invalid manifest"),
+            "{command}: {message}"
+        );
+    }
+    // Control: the same server with a bounded enum is served — `serve`
+    // reads its stdin, which is closed here, and exits cleanly.
+    let good_manifest = bad_manifest.replace(
+        r#"{"name":"stage.mode","writable":true,"kind":"enum"}"#,
+        r#"{"name":"stage.mode","writable":true,"kind":"enum","range":[0.0,3.0]}"#,
+    );
+    let good = TempScript::new(
+        "good-manifest-server",
+        &format!(
+            "read -r _line\nprintf '%s\\n' '{{\"id\":1,\"ok\":true,\"result\":[\"bad-01\"]}}'\nread -r _line\nprintf '%s\\n' '{{\"id\":2,\"ok\":true,\"result\":{good_manifest}}}'\n"
+        ),
+    );
+    let output = run(&["serve", "--wire", good.name()]);
+    assert!(output.status.success(), "{:?}", stderr(&output));
+    // Control: the mock lab is served too, and always was.
+    let output = run(&["serve", "--mock"]);
+    assert!(output.status.success(), "{:?}", stderr(&output));
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // 5. `tick`
 // ═══════════════════════════════════════════════════════════════════════

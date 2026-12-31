@@ -161,10 +161,20 @@ options need to be understood before it is pointed at anything:
   option and never exposes fault injection.
 - **`--wire <command>...`** runs the command you name as a child process,
   with no shell, and trusts what it answers as if it were the device.
-  Only point it at a server you trust.
-- **`serve` and `mcp` have no authentication.** They read requests from
-  stdin until it closes; anyone who can write to that stdin commands the
-  lab. They are for a local subprocess, not a network socket.
+  Only point it at a server you trust. Before this process SERVES such a
+  transport (`serve`, `mcp`) it checks every device it names against
+  `validate()` and refuses to start if one publishes an invalid manifest;
+  that proves the manifest is consistent, not that the device keeps it.
+  One-shot commands do not pay that round trip and do not get that check.
+- **`serve` and `mcp` have no authentication, and no caller attribution.**
+  They read requests from stdin until it closes; anyone who can write to
+  that stdin commands the lab. That includes the interlock: `mhs_grant` is
+  a tool like any other, so an agent on that stdin can grant itself a
+  destructive channel and then write it — the device enforces the grant
+  requirement, and nothing enforces who took the grant. The controls that
+  do hold are the process boundary (who can reach that stdin) and the
+  operator-side surfaces the agent never gets (`clear_abort`, `disturb`).
+  They are for a local subprocess, not a network socket.
 
 Every command builds its transport afresh, so nothing carries over from
 one command to the next: a grant taken by `grant` is gone before the next

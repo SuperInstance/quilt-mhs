@@ -255,7 +255,8 @@ is what the CLI printed.
 | 9 | every `channel_limits` key names a declared channel | `UnknownLimitChannel` | `channel_limits names 'rpm.targe', which no declared channel has` |
 | 10 | every `max_write_rate_hz` key names a **writable** channel | `UnknownRateLimitChannel` | `max_write_rate_hz names 'rpm', which is not a writable channel` |
 | 11 | no `range` or limit is declared on a `bool` or `text` channel | `UnrangedKind` | `channel 'label' is Text and cannot be ranged` |
-| 12 | every writable `number` channel has a `range` or a `channel_limits` entry | `UnenforcedWritable` | `writable number channel 'rpm.target' has neither a range nor a channel limit` |
+| 12 | every writable channel with a numeric axis (`number`, or an `enum` index) has a `range` or a `channel_limits` entry | `UnenforcedWritable` | `writable channel 'rpm.target' has a numeric axis but neither a range nor a channel limit` |
+| 15 | every writable `bool`/`text` channel declares a `park` value it accepts — an estop must know where to leave it, and the safe end of a boolean is the vendor's fact (a scram parks engaged, an enable parks off) | `UnparkableWritable` | `writable Bool channel 'door.lock' declares no park value an abort could leave it at` |
 | 13 | no channel is `destructive` while `destructive_requires_grant` is `false` | `DestructiveUnguarded` | `destructive channel 'rpm.target' exists but destructive_requires_grant is false` |
 | 14 | a channel's `channel_limits` entry sits inside its `range` | `LimitOutsideRange` | `channel 'rpm.target' declares a channel limit outside its range` |
 

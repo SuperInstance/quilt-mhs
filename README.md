@@ -49,7 +49,7 @@ or from Rust:**
 
 | You are | You want | Reach for |
 |---|---|---|
-| an **agent author** | to let a model operate lab devices today, with the device — not the model's politeness — enforcing every limit | the MCP server (`quilt-mhs mcp`) and the CLI; [docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md) |
+| an **agent author** | to let a model operate lab devices today, with the device — not the model's politeness — enforcing every limit **its manifest declares**. The interlock is only as strong as the process boundary in front of it: any peer that can write the MCP or wire stdin can also grant itself one, so that boundary is the harness's to own ([SECURITY.md](SECURITY.md)) | the MCP server (`quilt-mhs mcp`) and the CLI; [docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md) |
 | a **device vendor** | to port an instrument without writing Rust, or with a few lines of it | a JSON device spec (`examples/devices/thermal-bath.json`) or `SimDevice::new(..).with_lag(..)`; [docs/device-cookbook.md](docs/device-cookbook.md) |
 | a **safety or quality engineer** | to prove a transport refuses what it should, to dry-run a command, and to keep a tamper-evident record | the conformance suite (`quilt-mhs conformance`), preflight (`mhs_preflight`), the audit log (`quilt_mhs::audit`), fault injection (`disturb`, `serve --allow-faults`) |
 | a **quilt runtime author** | to drive MHS devices with quilt cells, or to expose a quilt sheet as an MHS device another runtime can operate | `QuiltMhsAdapter`, `QuiltDeviceProfile`, `FederationPair`; [docs/integration-guide.md](docs/integration-guide.md) |
@@ -241,7 +241,7 @@ device (`stirrer.json`):
 }
 ```
 
-Nothing in it is served until the manifest passes `validate()` (14 rules)
+Nothing in it is served until the manifest passes `validate()` (15 rules)
 and every state key names a declared channel with a value of the right
 kind. The loader is the CLI's `--device` flag, or `quilt_mhs::mhs::file`
 from Rust:
@@ -259,7 +259,7 @@ let lab = load_lab(&[PathBuf::from("stirrer.json")])?;
 ```
 
 A `SimDevice` built in Rust goes through the same checks. Both recipes,
-the 14 rules as a table and what conformance demands of a device are in
+the 15 rules as a table and what conformance demands of a device are in
 [docs/device-cookbook.md](docs/device-cookbook.md).
 
 ## Architecture

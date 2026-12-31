@@ -113,7 +113,7 @@ will be refused again.**
 | `kind` | What it means | What the agent does |
 |---|---|---|
 | `safety_violation` | the value is outside the channel's range, its enforced limit, or its write rate; the device is unchanged | **Do not retry, and do not clamp and retry on your own initiative.** Report the refusal with the limit the message names, or propose a value the manifest allows. |
-| `grant_required` | the channel is `destructive` and no interlock grant is held | **Take a grant only with an operator's approval.** Then `mhs_grant {device, channel}`, the write, and `mhs_release_grant` as soon as the action is done. Never hold a grant "just in case". |
+| `grant_required` | the channel is `destructive` and no interlock grant is held | **Take a grant only with an operator's approval** — which is advice to you, not something the server can check: it cannot tell who is asking, so the process boundary in front of it is the real control (SECURITY.md). Then `mhs_grant {device, channel}`, the write, and `mhs_release_grant` as soon as the action is done. Never hold a grant "just in case". |
 | `aborted` | the device is latched after an abort (or after a program that tripped the envelope) and refuses everything until an operator clears it | **Stop.** No tool clears a latch; a human decides when the machine may be driven again. Reads still work, so the agent can report the state. |
 
 The other kinds are caller or transport faults, fixed by changing the

@@ -175,7 +175,7 @@ The same order is written in three more places that must agree: the
 A device no longer needs a change to the crate: write a JSON device spec
 and the CLI, the MCP server, the adapter and the conformance suite can
 drive it (`quilt-mhs --device my.json …`). Both paths — a JSON file and a
-`SimDevice` built in Rust — are walked through, with the 14 rules
+`SimDevice` built in Rust — are walked through, with the 15 rules
 `validate()` enforces, in [docs/device-cookbook.md](docs/device-cookbook.md).
 
 To add a device to the **built-in mock lab** (`MockMHS::new()`):

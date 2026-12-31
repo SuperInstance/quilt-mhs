@@ -53,7 +53,7 @@ range/limit/rate → interlock — and that order is pinned by tests.
 
 ### Round 1 — Trustworthy core
 
-**Status (2026-12-31): shipped.** `validate()` ended with fourteen rules
+**Status (2026-12-31): shipped.** `validate()` ended with fifteen rules
 (the four listed here plus empty ids and names, duplicates, read/write
 entries that disagree, limits and rates that name no channel, ranges on
 channels that cannot be ranged, malformed rates and limits outside their

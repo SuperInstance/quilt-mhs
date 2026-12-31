@@ -10,6 +10,36 @@ These changes are planned for release as **0.2.0 "The Runnable Lab"**.
 
 ### Fixed
 
+- **Safety:** an abort could not park a writable channel with no numeric
+  range, so an estop left a boolean enable live (`laser.enabled` stayed
+  `true` while every ranged channel parked). Every writable channel parks
+  now, and where the kind has no numeric axis the safe end is declared
+  (`Channel.park`, `SheetRuntime::declare_park`) rather than guessed: a
+  scram parks engaged and an enable parks off, and only the vendor knows
+  which is which.
+- **Safety:** `validate()` bounded writable `number` channels and left
+  `enum` unbounded, so a mode channel accepted `Int(i64::MAX)` as an
+  index. An enum index is the same numeric axis: rule 12 covers both, and
+  new rule 15 refuses a writable `bool`/`text` channel that declares no
+  park value an abort could leave it at.
+- **Safety:** FORGET failed OPEN. A transport that died between the grant
+  release and the abort left the device unlatched and un-parked while the
+  adapter still reported the grant: now the device is recorded as
+  unknown-state (`QuiltMhsAdapter::faults`), the grant record goes with the
+  release that really happened, and every path that could drive the device
+  refuses it until `reconcile` stops it for real.
+- **Safety:** the wire server answered malformed notifications with a null
+  id, which desyncs a stop-and-wait client for the rest of the session.
+  A line whose id is null or absent is never answered, however broken it
+  is; only the framing failures from which no id could be read still draw
+  the documented one-line error.
+- An integer beyond `i64` silently became a float (`18446744073709551615`
+  → `1.8446744073709552e19`), so the value, its spelling and every range
+  check that followed were about a number nobody sent. It is refused by
+  name instead.
+- `Channel::park_as_value` returned `Float(0.0)` for a ranged enum — a
+  value no command could ever write to that channel; it returns the `Int`
+  index now, the shape an abort stores.
 - Doubles drifted by one ulp across the wire (serde_json's default
   parser); parsing is exact now, which also covers device files and
   scenario numbers.
@@ -82,6 +112,15 @@ These changes are planned for release as **0.2.0 "The Runnable Lab"**.
 
 ### Added
 
+- `Channel.park` — the value an abort leaves a channel at, for the kinds
+  with no numeric axis; `SheetRuntime::declare_park` on the substrate side.
+- `ManifestError::UnparkableWritable` (rule 15) and the
+  `QuiltMhsAdapter::faults` / `reconcile` pair, with `OpEvent::Fault` and
+  `OpEvent::Reconciled` in the journal.
+- `serve` and `mcp` validate every device a `--wire` transport names
+  before serving it, and refuse to start if one publishes an invalid
+  manifest.
+
 - **`quilt-mhs` CLI** (crate `quilt-mhs-cli`): `discover`, `manifest`,
   `read`, `write`, `program`, `abort --reason`, `grant`, `release`,
   `preflight`, `tick`, `conformance`, `run <scenario>`, `serve` (the
@@ -132,7 +171,7 @@ These changes are planned for release as **0.2.0 "The Runnable Lab"**.
 - `MhsClient::disturb` with an "unsupported" default (A-15);
   `MhsError` serde derives; schemas for `DeviceSpec`, `Scenario` and
   `WireError`.
-- `DeviceManifest::validate()` and `ManifestError` (14 rules): unbounded
+- `DeviceManifest::validate()` and `ManifestError` (15 rules): unbounded
   numeric actuators, inverted or non-finite ranges and limits, limits
   naming no channel, ranges on bool/text channels, destructive channels
   without a grant requirement, limits outside their range, empty channel

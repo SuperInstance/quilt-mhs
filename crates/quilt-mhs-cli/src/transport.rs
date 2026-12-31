@@ -32,6 +32,28 @@ pub fn build(flags: &Transport) -> MhsResult<Box<dyn MhsClient>> {
     Ok(Box::new(MockMHS::new()))
 }
 
+/// Check a transport before this process SERVES it: every device it names
+/// must publish a manifest that validates.
+///
+/// `serve` and `mcp` hand the transport to a peer that trusts the manifest
+/// it reads, and `--wire` hands this process whatever its child declares —
+/// the one transport nothing in [`build`] has ever checked. A device whose
+/// writable channels are unbounded, or whose boolean declares no park
+/// value, is exactly the device that must not be served, so the check runs
+/// at startup and names the device it refused.
+///
+/// What this proves is consistency, not honesty: a manifest that validates
+/// can still describe a device that lies. That is what the conformance
+/// suite is for.
+pub fn validated(client: &mut dyn MhsClient) -> MhsResult<()> {
+    for device in client.discover()? {
+        client.manifest(&device)?.validate().map_err(|e| {
+            MhsError::Transport(format!("{device} publishes an invalid manifest: {e}"))
+        })?;
+    }
+    Ok(())
+}
+
 /// Start the wire server `words` name and connect to it.
 ///
 /// The words are joined and split on whitespace, so `--wire quilt-mhs

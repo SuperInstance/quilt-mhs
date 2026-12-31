@@ -26,13 +26,13 @@ mod program;
 mod transport;
 mod value;
 
-use cli::{Cli, Cmd};
+use cli::{Cli, Cmd, Transport};
 use json::SampleJson;
 use output::Out;
 use quilt_mhs::mhs::client::MhsClient;
 use quilt_mhs::mhs::conformance;
 use quilt_mhs::mhs::scenario;
-use quilt_mhs::mhs::types::MhsError;
+use quilt_mhs::mhs::types::{MhsError, MhsResult};
 use quilt_mhs::mhs::wire::WireServer;
 use std::io::{self, Write};
 use std::path::Path;
@@ -81,6 +81,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// The transport a server hands over: built from the flags, then checked.
+///
+/// A one-shot command drives a transport and reports what it says; a
+/// SERVED transport is one a peer will trust, so it is validated first and
+/// refused at startup if any device it names publishes a manifest that
+/// would not be served ([`transport::validated`]).
+fn served(flags: &Transport) -> MhsResult<Box<dyn MhsClient>> {
+    let mut client = transport::build(flags)?;
+    transport::validated(client.as_mut())?;
+    Ok(client)
+}
+
 /// Run one command; the exit status it ends with.
 fn run(cli: &Cli, out: &Out) -> Result<u8, Failure> {
     // The transport flags are global, so they may be split around the
@@ -98,9 +110,9 @@ fn run(cli: &Cli, out: &Out) -> Result<u8, Failure> {
     // transport over to a protocol loop.
     match &cli.command {
         Cmd::Run { scenario } => return run_scenario(cli, scenario, out),
-        Cmd::Mcp => return ok(mcp::serve(transport::build(&cli.transport)?)),
+        Cmd::Mcp => return ok(mcp::serve(served(&cli.transport)?)),
         Cmd::Serve { allow_faults } => {
-            return ok(serve(transport::build(&cli.transport)?, *allow_faults));
+            return ok(serve(served(&cli.transport)?, *allow_faults));
         }
         _ => {}
     }
