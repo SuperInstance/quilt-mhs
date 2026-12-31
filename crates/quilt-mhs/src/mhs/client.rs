@@ -154,6 +154,55 @@ pub trait MhsClient {
             "fault injection is not supported on this transport".into(),
         ))
     }
+
+    /// Dry-run a write (A-18): "would the device accept this value on this
+    /// channel?" — answered without touching the device. The default
+    /// implementation decides from the published manifest alone: channel
+    /// exists and is writable, value is of the channel's kind and finite,
+    /// value inside the declared range and enforced limit. It cannot see
+    /// the latch state, the write-rate window or held grants, and says so
+    /// through [`PreflightReport::requires_grant`]. Transports that can
+    /// answer exactly (simulators) override it with their real check.
+    fn preflight(
+        &mut self,
+        device: &DeviceId,
+        channel: &str,
+        value: MhsValue,
+    ) -> MhsResult<PreflightReport> {
+        let manifest = self.manifest(device)?;
+        let key = format!("{device}:{channel}");
+        let Some(ch) = manifest.writable.iter().find(|c| c.name == channel) else {
+            return Err(MhsError::Unknown(key));
+        };
+        let mut violations = Vec::new();
+        if let MhsValue::Float(v) = &value {
+            if !v.is_finite() {
+                violations.push(format!("{key}: NaN and infinities are never values"));
+            }
+        }
+        if !ch.kind.accepts(&value) {
+            violations.push(format!("{key}: channel is {:?}, got {value:?}", ch.kind));
+        }
+        if let Some((lo, hi)) = ch.range {
+            if !crate::mhs::types::interval_contains(&value, lo, hi) {
+                violations.push(format!(
+                    "{key}: value {value:?} outside declared range {lo}..={hi}"
+                ));
+            }
+        }
+        if let Some((lo, hi)) = manifest.safety.channel_limits.get(channel) {
+            if !crate::mhs::types::interval_contains(&value, *lo, *hi) {
+                violations.push(format!(
+                    "{key}: value {value:?} outside enforced limit {lo}..={hi}"
+                ));
+            }
+        }
+        Ok(PreflightReport {
+            accepted: violations.is_empty(),
+            violations,
+            requires_grant: ch.destructive && manifest.safety.destructive_requires_grant,
+        })
+    }
 }
 
 /// A boxed transport is still a transport: every call is forwarded to the
@@ -200,5 +249,14 @@ impl MhsClient for Box<dyn MhsClient> {
 
     fn disturb(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
         (**self).disturb(device, channel, value)
+    }
+
+    fn preflight(
+        &mut self,
+        device: &DeviceId,
+        channel: &str,
+        value: MhsValue,
+    ) -> MhsResult<PreflightReport> {
+        (**self).preflight(device, channel, value)
     }
 }
