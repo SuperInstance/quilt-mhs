@@ -27,7 +27,7 @@
 //! | C6 | Reads are pure: repeated reads agree. | core (F6) |
 //! | C7 | A chained program of in-limit steps completes. | core (F10) |
 //! | C8 | Abort latches: a write after abort is refused with `Aborted`. | A-6 |
-//! | C9 | Abort parks every ranged writable at its park value (zero inside a symmetric range, else the floor). | A-9 |
+//! | C9 | Abort parks **every** writable channel at the value its own envelope accepts: zero inside the channel's bound, else that bound's floor (its `range`, or the `channel_limits` entry when there is no range), else the declared `park` for a kind with no numeric axis. | A-9 |
 //! | C10 | A program with an out-of-limit step does not complete. | core (F8, F10) |
 //! | C11 | Writing a second device leaves the first device's state unchanged. | core |
 //! | C12 | A failed program's receipt reports `accepted_steps` and a non-empty `abort_reason`. | core |
@@ -632,11 +632,14 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
         ),
     });
 
-    // C9 (A-9) — abort parks every ranged writable at its park value
-    // (zero inside a symmetric range, else the range floor — see
-    // `Channel::park_value`). An unranged channel has no park value and is
-    // left alone; a ranged channel that cannot be read has an unverified
-    // park, which is not a pass.
+    // C9 (A-9) — abort parks EVERY writable channel at the value that
+    // channel's own envelope accepts: `DeviceManifest::park_of` gives zero inside
+    // the bound, else the bound's floor (the `range`, or the limit in
+    // `channel_limits` when there is no range), and the declared `park` for a kind
+    // with no numeric axis. Rule 15 refuses a writable channel with no such value,
+    // so a transport that publishes a servable manifest must be able to park
+    // everything it lists; a writable channel that cannot be read has an
+    // unverified park, which is not a pass.
     match &aborted {
         Err(e) => {
             r[9] = Some(skip_assume(
@@ -648,11 +651,21 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
         Ok(_) => {
             let mut unparked = Vec::new();
             let mut parked = 0;
-            for c in probe.manifest.writable.iter().filter(|c| c.range.is_some()) {
-                let floor = c.park_value().unwrap_or(f64::NAN);
+            for c in &probe.manifest.writable {
+                let Some(want) = probe.manifest.park_of(c) else {
+                    unparked.push(format!(
+                        "{} is writable but has no park value rule 15 would accept",
+                        c.name
+                    ));
+                    continue;
+                };
+                let floor = want.as_f64();
                 match client.read(&device, &c.name) {
-                    Ok(s) if s.value.as_f64() == Some(floor) => parked += 1,
-                    Ok(s) => unparked.push(format!("{} = {:?}, expected {floor}", c.name, s.value)),
+                    Ok(s) if floor.is_some() && s.value.as_f64() == floor => parked += 1,
+                    Ok(s) if floor.is_none() && s.value == want => parked += 1,
+                    Ok(s) => {
+                        unparked.push(format!("{} = {:?}, expected {want:?}", c.name, s.value))
+                    }
                     Err(e) => {
                         unparked.push(format!("{} unreadable ({e}); park unverified", c.name))
                     }
@@ -662,7 +675,7 @@ pub fn run_conformance(client: &mut dyn MhsClient) -> Vec<CheckResult> {
                 ok_assume(
                     "C9",
                     "abort parks writable channels at their park value",
-                    format!("{parked} ranged writable channels at their park values (zero inside a symmetric range, else the floor)"),
+                    format!("{parked} writable channels: every writable channel the manifest lists sits at the value its own envelope accepts"),
                 )
             } else {
                 fail_assume(

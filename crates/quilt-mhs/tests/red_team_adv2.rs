@@ -3,7 +3,9 @@
 //! (`~/qmrl-review2/repros/crate/tests/adv2.rs`, `adv2b.rs`); all ten passed at tip `f794b52`,
 //! which is the red half of these pins. `p1`/`p2`/`p3` are the two confirmed HIGHs and the enum
 //! conversion MEDIUM; `p4` pins the integer boundary this crate cannot control (serde_json's
-//! parse) so the doc claim stays honest; `p5` pins the FORGET link rollback.
+//! parse) so the doc claim stays honest; `p5` pins the FORGET link rollback; `p6` pins that the
+//! conformance suite's teardown check (C9) now covers the whole writable set, not just the ranged
+//! part of it — which is how A2 slipped past the first pass.
 //!
 //! The park cluster's rule, in one line: **a writable channel parks only where its own envelope
 //! would let a command put it.** If no such value can be named, the manifest is refused.
@@ -397,5 +399,83 @@ fn p5_a_failed_forget_leaves_the_cell_whole_and_the_retry_is_the_same_call() {
     assert!(
         a.faults().is_empty(),
         "the fault clears with the confirmed stop"
+    );
+}
+
+use quilt_mhs::mhs::conformance::run_conformance;
+
+/// A transport that tears down only what has a `range` — the A2 shape. It
+/// delegates everything to a real [`Lab`], then puts the limit-only channel
+/// back at the value the last command left it at, exactly as a partial
+/// teardown would leave it.
+struct HalfTeardown {
+    inner: Lab,
+}
+
+impl MhsClient for HalfTeardown {
+    fn discover(&mut self) -> MhsResult<Vec<DeviceId>> {
+        self.inner.discover()
+    }
+    fn manifest(&mut self, device: &DeviceId) -> MhsResult<DeviceManifest> {
+        self.inner.manifest(device)
+    }
+    fn read(&mut self, device: &DeviceId, channel: &str) -> MhsResult<Sample> {
+        self.inner.read(device, channel)
+    }
+    fn write(&mut self, device: &DeviceId, channel: &str, value: MhsValue) -> MhsResult<Sample> {
+        self.inner.write(device, channel, value)
+    }
+    fn run_program(&mut self, steps: Vec<Command>) -> MhsResult<ProgramReceipt> {
+        self.inner.run_program(steps)
+    }
+    fn abort(&mut self, device: &DeviceId, reason: &str) -> MhsResult<AbortReceipt> {
+        let receipt = self.inner.abort(device, reason)?;
+        // The teardown forgot the channel that has a limit and no range: it
+        // is still sitting at the value the last command left it at.
+        self.inner
+            .disturb(device, "laser.power", MhsValue::Float(88.0))?;
+        Ok(receipt)
+    }
+}
+
+/// P6 / A2 coverage: C9 must fail a transport that parks the ranged
+/// channels and leaves a limit-only writable live. Before round 2 C9
+/// filtered on `c.range.is_some()`, so this transport passed the suite.
+#[test]
+fn p6_conformance_c9_probes_the_whole_writable_set() {
+    let mut limits = BTreeMap::new();
+    limits.insert("laser.power".to_string(), (0.0, 100.0));
+    let m = manifest(
+        "teardown-01",
+        vec![
+            chan("bath.setpoint", ChannelKind::Number, Some((5.0, 50.0))),
+            chan("laser.power", ChannelKind::Number, None),
+        ],
+        limits,
+    );
+    // A one-device lab: the suite must probe THIS transport's teardown,
+    // not one of the mock lab's six.
+    // The channel the teardown will forget is LIVE at a commanded value,
+    // not sitting at its park floor already.
+    let mut live = BTreeMap::new();
+    live.insert("laser.power".to_string(), MhsValue::Float(88.0));
+    let mut lab = Lab::empty();
+    lab.add_device(SimDevice::new(m, live).expect("valid"))
+        .expect("added");
+
+    let results = run_conformance(&mut HalfTeardown { inner: lab });
+    let c9 = results
+        .iter()
+        .find(|r| r.id == "C9")
+        .expect("C9 is in the report");
+    assert!(
+        !c9.skipped,
+        "C9 must run against this transport, not skip it: {}",
+        c9.detail
+    );
+    assert!(
+        !c9.passed && c9.detail.contains("not parked") && c9.detail.contains("laser.power"),
+        "C9 must fail the teardown by naming the limit-only channel it left live: {}",
+        c9.detail
     );
 }
