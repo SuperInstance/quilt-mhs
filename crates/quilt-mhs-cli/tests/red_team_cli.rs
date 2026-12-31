@@ -366,10 +366,20 @@ fn a_device_id_is_looked_up_verbatim() {
         let message = refused(&run(&["abort", device, "--reason", "red team"]), "unknown");
         assert_eq!(message, format!("unknown device or channel: {device}"));
     }
-    // `--device` takes a path, and a path with `..` in it is a path.
+    // `--device` takes a path, and a path with `..` in it is a path. The
+    // path steps out of the checkout and back in under the checkout's own
+    // name, so it names this checkout's file wherever it is checked out.
+    let checkout = root()
+        .file_name()
+        .expect("the repository root is a directory")
+        .to_owned();
+    let device = root()
+        .join("..")
+        .join(&checkout)
+        .join("examples/devices/thermal-bath.json");
     let output = run(&[
         "--device",
-        "../quilt-mhs/examples/devices/thermal-bath.json",
+        device.to_str().expect("the device path is UTF-8"),
         "discover",
     ]);
     assert!(output.status.success(), "{:?}", stderr(&output));
@@ -658,9 +668,16 @@ fn a_wire_server_that_cannot_start_or_answer_is_a_transport_error() {
         "{message}"
     );
 
+    // A server that answers garbage and exits: the garbage normally
+    // arrives and the read reports it, but if the child is gone by the
+    // time the request is flushed the write fails first. Either way the
+    // fault is the transport's — `refused` has already pinned the kind.
     let garbage = TempScript::new("garbage", "echo 'starting up, please wait'\nexit 0");
     let message = refused(&run(&["--wire", garbage.name(), "discover"]), "transport");
-    assert!(message.contains("response is not JSON"), "{message}");
+    assert!(
+        message.contains("response is not JSON") || message.contains("Broken pipe"),
+        "{message}"
+    );
 
     let not_a_response = TempScript::new(
         "not-a-response",

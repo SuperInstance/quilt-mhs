@@ -1,3 +1,6 @@
 target/
 # Release bundles and patches (scripts/make-bundle.sh).
 dist/
+# Python bytecode: the reference client is imported by the CLI's tests,
+# which writes this next to examples/python/mhs.py.
+__pycache__/
