@@ -97,6 +97,51 @@ fn examples_parse_into_types() {
             "Sample" => {
                 let _: Sample = serde_json::from_value(v).unwrap();
             }
+            // Phase-215 scenario files: vocabulary-only until the scenario
+            // runner lands. We still hold them to their contract: every
+            // step is a real Command, every MCP argument set names a device
+            // and a channel, every CLI session is a list of command lines.
+            "Program" => {
+                let steps = v["steps"].as_array().expect("Program.steps is an array");
+                assert!(
+                    !steps.is_empty(),
+                    "{}: Program with no steps",
+                    path.display()
+                );
+                for s in steps {
+                    let _: Command = serde_json::from_value(s.clone())
+                        .unwrap_or_else(|e| panic!("{}: bad step: {e}", path.display()));
+                }
+            }
+            "McpToolTrace" => {
+                assert!(v["tool"].is_string(), "{}: tool name", path.display());
+                assert!(
+                    v["arguments"]["device"].is_string(),
+                    "{}: arguments.device",
+                    path.display()
+                );
+                assert!(
+                    v["arguments"]["channel"].is_string(),
+                    "{}: arguments.channel",
+                    path.display()
+                );
+                assert!(
+                    v["expected_return"]["device"].is_string(),
+                    "{}: expected_return",
+                    path.display()
+                );
+            }
+            "CliSession" => {
+                let cmds = v["commands"]
+                    .as_array()
+                    .expect("CliSession.commands is an array");
+                assert!(!cmds.is_empty(), "{}: empty session", path.display());
+                assert!(
+                    cmds.iter().all(|c| c.is_string()),
+                    "{}: commands are strings",
+                    path.display()
+                );
+            }
             other => panic!("unknown $type {other}"),
         }
     }

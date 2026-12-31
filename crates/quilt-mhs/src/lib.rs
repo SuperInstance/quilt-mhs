@@ -22,6 +22,10 @@
 //! pass. Assumptions made from press coverage are catalogued in
 //! `MHS-SPEC-WATCH.md` (repo root).
 
+// Safety software has no business hand-rolling memory. Everything in this
+// crate is safe Rust, and this line keeps it that way.
+#![forbid(unsafe_code)]
+
 pub mod controller;
 pub mod device;
 pub mod mhs;

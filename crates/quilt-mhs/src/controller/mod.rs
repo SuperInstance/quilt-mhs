@@ -391,7 +391,7 @@ impl<C: MhsClient> QuiltMhsAdapter<C> {
     /// clock only advances: `dt <= 0` is an error, and time never moves
     /// backward (TICK_monotonicity).
     pub fn tick(&mut self, dt: f64) -> MhsResult<f64> {
-        if dt <= 0.0 {
+        if !(dt.is_finite() && dt > 0.0) {
             return Err(MhsError::NotMonotonic);
         }
         self.clock += dt;

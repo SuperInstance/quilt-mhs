@@ -9,7 +9,7 @@
 //! MockMHS *enforces* its declared envelope (violations reject and leave
 //! state untouched), keeps an append-only journal (TICK_monotonicity,
 //! VIEW_purity observable from outside), latches after abort, and steps
-//! its own control loop via [`MockMHS::tick`] — the machine side of
+//! its own control loop via [`MockMHS::tick`](crate::mhs::mock::MockMHS::tick) — the machine side of
 //! quilt's TICK.
 
 use crate::mhs::client::MhsClient;
@@ -59,7 +59,22 @@ struct MockDevice {
 }
 
 impl MockDevice {
+    /// Decide whether a write may land. The order is the contract:
+    ///
+    /// 1. latched? → `Aborted`
+    /// 2. channel exists and is writable? → `Unknown`
+    /// 3. value is sane for the channel? → `BadValue` (non-finite numbers;
+    ///    non-numeric values on channels that declare a range or limit)
+    /// 4. inside the declared range / enforced limit / write rate? →
+    ///    `SafetyViolation`
+    /// 5. destructive and ungranted? → `GrantRequired`
+    ///
+    /// The envelope (3–4) is checked BEFORE the interlock (5) on purpose:
+    /// an out-of-limit value is wrong no matter who is asking, and telling
+    /// an agent "get a grant" when the real problem is "250 µL overflows
+    /// the well" sends it down the wrong recovery path.
     fn enforce(&self, channel: &str, value: &MhsValue, now: f64, has_grant: bool) -> MhsResult<()> {
+        let key = format!("{}:{}", self.manifest.device_id, channel);
         if let Some(reason) = &self.aborted {
             return Err(MhsError::Aborted(reason.clone()));
         }
@@ -68,30 +83,33 @@ impl MockDevice {
             .writable
             .iter()
             .find(|c| c.name == channel)
-            .ok_or_else(|| MhsError::Unknown(format!("{}:{}", self.manifest.device_id, channel)))?;
-        if ch.destructive && self.manifest.safety.destructive_requires_grant && !has_grant {
-            // The mock resolves grants at transport level (A-7): the
-            // controller's interlock hold is what unlocks the channel.
-            return Err(MhsError::GrantRequired(format!(
-                "{}:{} is destructive",
-                self.manifest.device_id, channel
+            .ok_or_else(|| MhsError::Unknown(key.clone()))?;
+        let limit = self.manifest.safety.channel_limits.get(channel);
+        let numeric = value.as_f64();
+        if let MhsValue::Float(v) = value {
+            if !v.is_finite() {
+                return Err(MhsError::BadValue(format!(
+                    "{key}: NaN and infinities are never values"
+                )));
+            }
+        }
+        if (ch.range.is_some() || limit.is_some()) && numeric.is_none() {
+            return Err(MhsError::BadValue(format!(
+                "{key}: channel is numeric (declared range or limit), got {value:?}"
             )));
         }
-        if let (Some(v), Some(range)) = (value.as_f64(), ch.range) {
+        if let (Some(v), Some(range)) = (numeric, ch.range) {
             if !(range.0..=range.1).contains(&v) {
                 return Err(MhsError::SafetyViolation(
-                    format!("{}:{}", self.manifest.device_id, channel),
+                    key,
                     format!("value {v} outside declared range {range:?}"),
                 ));
             }
         }
-        if let (Some(v), Some(limit)) = (
-            value.as_f64(),
-            self.manifest.safety.channel_limits.get(channel),
-        ) {
+        if let (Some(v), Some(limit)) = (numeric, limit) {
             if !(limit.0..=limit.1).contains(&v) {
                 return Err(MhsError::SafetyViolation(
-                    format!("{}:{}", self.manifest.device_id, channel),
+                    key,
                     format!("value {v} outside enforced limit {limit:?}"),
                 ));
             }
@@ -102,10 +120,15 @@ impl MockDevice {
         ) {
             if hz > 0.0 && now > *prev && (now - *prev) < 1.0 / hz {
                 return Err(MhsError::SafetyViolation(
-                    format!("{}:{}", self.manifest.device_id, channel),
+                    key,
                     format!("write rate exceeds {hz} Hz"),
                 ));
             }
+        }
+        if ch.destructive && self.manifest.safety.destructive_requires_grant && !has_grant {
+            // The mock resolves grants at transport level (A-7): the
+            // controller's interlock hold is what unlocks the channel.
+            return Err(MhsError::GrantRequired(format!("{key} is destructive")));
         }
         Ok(())
     }
@@ -129,7 +152,7 @@ impl MockDevice {
 }
 
 /// In-memory MHS transport with two mock devices and full safety
-/// enforcement. `clock` advances only via [`MockMHS::tick`].
+/// enforcement. `clock` advances only via [`MockMHS::tick`](Self::tick).
 #[derive(Debug, Clone)]
 pub struct MockMHS {
     devices: BTreeMap<DeviceId, MockDevice>,
@@ -227,10 +250,11 @@ impl MockMHS {
     }
 
     /// Advance the machine control loop by `dt` seconds. The device clock
-    /// only advances (TICK_monotonicity). First-order channels relax toward
-    /// their target channels.
+    /// only advances (TICK_monotonicity); `dt` must be a finite positive
+    /// number — NaN would otherwise poison the clock forever. First-order
+    /// channels relax toward their target channels.
     pub fn tick(&mut self, dt: f64) -> MhsResult<f64> {
-        if dt <= 0.0 {
+        if !(dt.is_finite() && dt > 0.0) {
             return Err(MhsError::NotMonotonic);
         }
         self.clock += dt;
@@ -373,14 +397,11 @@ impl MhsClient for MockMHS {
             .get_mut(device)
             .ok_or_else(|| MhsError::Unknown(device.clone()))?;
         dev.aborted = Some(reason.to_string());
-        // Safety teardown: relax every writable numeric channel toward the
-        // safe end of its range (e.g. arm to angle 0, duty to 0).
+        // Safety teardown (A-9): park every ranged writable channel at the
+        // safe end of its range (arm to 0-anchored limit, duty to floor).
+        // Channels without a range are left as they are.
         for ch in &dev.manifest.writable {
-            if let (Some(_), Some((lo, _))) =
-                (dev.state.get(&ch.name).and_then(|v| v.as_f64()), ch.range)
-            {
-                // Safety teardown: park every writable channel at the safe
-                // end of its range (arm to 0-anchored limit, duty to floor).
+            if let Some((lo, _)) = ch.range {
                 dev.state.insert(ch.name.clone(), MhsValue::Float(lo));
             }
         }
@@ -713,7 +734,7 @@ pub fn mock_laser() -> DeviceManifest {
             "689 nm Rydberg reference cavity; Rb-87 D2 line; lock holds ±200 kHz cold.".into(),
             "Mechanical disturbance >0.3 g breaks lock for ~6 s; agent must shed load during recovery.".into(),
             "100% current at 25°C ambient → 2 W intracavity — no eyewear in beam path.".into(),
-            "Press cites 99.3% autonomous relock (F12). Controller's job: detect & shed, not relock.".into(),
+            "Press cites 99.3% autonomous relock at QuEra (F12). Controller's job: detect & shed, not relock.".into(),
         ],
         readable: vec![
             Channel { name: "lock.error_hz".into(), unit: Some("Hz".into()), writable: false, range: Some((-500.0, 500.0)), destructive: false },

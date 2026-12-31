@@ -74,20 +74,25 @@ MHS-SPEC-WATCH.md   every sourced fact, every assumption, diff-day procedure
 
 ## Tests
 
-`cargo test` — 22 tests, zero warnings:
+`cargo test` — every suite green, zero warnings, enforced in CI (fmt,
+clippy `-D warnings`, stable + MSRV):
 
-- `tests/laws.rs` (11) — the 5+1+1 laws enforced through the adapter:
+- `tests/laws.rs` — the 5+1+1 laws enforced through the adapter:
   idempotence, transitivity (+ device propagation), associativity
   (grouping invariance), purity, monotonicity (+ real control-loop
   relaxation), super-relevance ranking, forget-completeness (grants
   released, machine parked and latched), envelope enforcement, interlock
   gating, multi-holder interlocks (explicit + visible).
-- `tests/conformance.rs` (3) — MockMHS passes C1..C9; a quilt device
-  profile passes the same suite; a clamping transport **fails** C5.
-- `tests/federation.rs` (5) — A drives B's sheet over MHS-shaped messages;
+- `tests/conformance.rs` — MockMHS passes the conformance suite; a quilt
+  device profile passes the same suite; a clamping transport **fails** C5.
+- `tests/federation.rs` — A drives B's sheet over MHS-shaped messages;
   envelope enforced across the link; destructive cells interlock-gated
   across runtimes; FORGET parks the federated runtime; symmetric.
-- `tests/schemas.rs` (3) — committed schemas match generated ones
+- `tests/devices.rs` — every mock device's manifest, envelope and
+  dynamics; envelope violations reported before interlock checks;
+  numeric channels refuse non-numeric, NaN and infinite values; no clock
+  accepts a non-finite tick.
+- `tests/schemas.rs` — committed schemas match generated ones
   (drift-proof), round-trips, examples parse.
 
 ## Why Rust

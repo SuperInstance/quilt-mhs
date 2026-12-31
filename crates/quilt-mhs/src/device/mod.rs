@@ -105,7 +105,7 @@ impl SheetRuntime {
     /// The sheet's own TICK: monotonic, drains nothing by itself (a real
     /// engine drains queued effects here).
     pub fn tick(&mut self, dt: f64) -> MhsResult<f64> {
-        if dt <= 0.0 {
+        if !(dt.is_finite() && dt > 0.0) {
             return Err(MhsError::NotMonotonic);
         }
         self.clock += dt;
@@ -208,8 +208,8 @@ impl QuiltDeviceProfile {
                 range: c.range,
                 destructive: c.destructive,
             };
-            if c.range.is_some() {
-                limits.insert(name.clone(), c.range.unwrap());
+            if let Some(range) = c.range {
+                limits.insert(name.clone(), range);
             }
             match c.kind {
                 SheetCellKind::Io => {

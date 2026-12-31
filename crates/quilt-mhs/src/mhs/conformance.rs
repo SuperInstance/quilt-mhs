@@ -1,7 +1,7 @@
 //! The MHS conformance suite — the porting contract.
 //!
 //! `run_conformance(client)` runs the SAME checks against ANY
-//! [`MhsClient`] implementation. Today [`MockMHS`] passes it. The day the
+//! [`MhsClient`] implementation. Today [`MockMHS`](crate::mhs::mock::MockMHS) passes it. The day the
 //! real Anthropic MHS SDK lands, you implement `MhsClient` for it and run
 //! this exact suite; if it passes, the whole quilt adapter stack above the
 //! port keeps working unchanged. This is the same pattern as quilt-rust's

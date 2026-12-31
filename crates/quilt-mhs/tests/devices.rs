@@ -5,7 +5,7 @@
 use quilt_mhs::mhs::client::MhsClient;
 use quilt_mhs::mhs::mock::{
     mock_incubator, mock_incubator_state, mock_microscope, mock_microscope_state,
-    mock_plate_handler, mock_plate_handler_state, MockMHS,
+    mock_plate_handler_state, MockMHS,
 };
 use quilt_mhs::mhs::types::*;
 
@@ -159,16 +159,103 @@ fn plate_handler_volume_under_grant_works() {
     let mut m = MockMHS::new();
     m.hold_grant(&"mock-plate-handler-01".into(), "pipette.volume_ul_target")
         .unwrap();
-    m.write(
-        &"mock-plate-handler-01".into(),
-        "pipette.volume_ul_target",
-        MhsValue::Float(150.0),
-    )
-    .unwrap();
+    // the write echoes the commanded target immediately…
+    let echoed = m
+        .write(
+            &"mock-plate-handler-01".into(),
+            "pipette.volume_ul_target",
+            MhsValue::Float(150.0),
+        )
+        .unwrap();
+    assert_eq!(echoed.value, MhsValue::Float(150.0));
+    // …but the plunger is a physical thing: the *actual* volume lags the
+    // target (τ = 0.5 s) and only moves when the machine is ticked.
+    let before = m
+        .read(&"mock-plate-handler-01".into(), "pipette.volume_ul")
+        .unwrap();
+    assert_eq!(before.value.as_f64().unwrap(), 0.0, "no tick, no motion");
+    m.tick(5.0).unwrap();
     let after = m
         .read(&"mock-plate-handler-01".into(), "pipette.volume_ul")
         .unwrap();
-    assert_eq!(after.value.as_f64().unwrap(), 150.0);
+    let af = after.value.as_f64().unwrap();
+    assert!(
+        (149.0..=150.0).contains(&af),
+        "after 5 s (10 τ) the volume should be at the target: got {af}"
+    );
+}
+
+// The envelope is checked BEFORE the interlock: an out-of-limit value on a
+// destructive channel is a SafetyViolation, not a GrantRequired — otherwise
+// an agent would fetch a grant only to be rejected again.
+#[test]
+fn envelope_violation_is_reported_before_grant_check() {
+    let mut m = MockMHS::new();
+    let e = m
+        .write(
+            &"mock-arm-01".into(),
+            "gripper.cmd",
+            MhsValue::Float(5.0), // range is 0..1, channel is destructive, no grant held
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, MhsError::SafetyViolation(..)),
+        "envelope must win over grant: {e:?}"
+    );
+    // and with a grant held, an in-range destructive write still works
+    m.hold_grant(&"mock-arm-01".into(), "gripper.cmd").unwrap();
+    m.write(&"mock-arm-01".into(), "gripper.cmd", MhsValue::Float(1.0))
+        .unwrap();
+}
+
+// A channel that declares a range or a limit is numeric. A device that
+// accepts `Str("hot")` as a setpoint has no envelope at all.
+#[test]
+fn numeric_channels_reject_non_numeric_values() {
+    let mut m = MockMHS::new();
+    for bad in [
+        MhsValue::Str("hot".into()),
+        MhsValue::Bool(true),
+        MhsValue::Null,
+        MhsValue::Float(f64::NAN),
+        MhsValue::Float(f64::INFINITY),
+    ] {
+        let e = m
+            .write(&"mock-thermal-01".into(), "bath.setpoint", bad.clone())
+            .unwrap_err();
+        assert!(
+            matches!(e, MhsError::BadValue(_)),
+            "{bad:?} must be a BadValue on a numeric channel, got {e:?}"
+        );
+    }
+    // state untouched
+    let t = m.read(&"mock-thermal-01".into(), "bath.setpoint").unwrap();
+    assert_eq!(t.value, MhsValue::Float(22.0));
+    // an Int is a perfectly good number
+    m.write(
+        &"mock-thermal-01".into(),
+        "bath.setpoint",
+        MhsValue::Int(65),
+    )
+    .unwrap();
+}
+
+// NaN must never reach a clock: `NaN <= 0.0` is false, so a naive guard
+// would let it through and poison every later timestamp.
+#[test]
+fn non_finite_tick_is_refused_by_every_clock() {
+    let mut m = MockMHS::new();
+    assert!(matches!(m.tick(f64::NAN), Err(MhsError::NotMonotonic)));
+    assert!(matches!(m.tick(f64::INFINITY), Err(MhsError::NotMonotonic)));
+    assert_eq!(m.clock, 0.0, "refused tick must not move the clock");
+
+    let mut a = quilt_mhs::QuiltMhsAdapter::new(MockMHS::new());
+    assert!(matches!(a.tick(f64::NAN), Err(MhsError::NotMonotonic)));
+    assert_eq!(a.clock, 0.0);
+
+    let mut s = quilt_mhs::SheetRuntime::new();
+    assert!(matches!(s.tick(f64::NAN), Err(MhsError::NotMonotonic)));
+    assert_eq!(s.clock, 0.0);
 }
 
 #[test]
