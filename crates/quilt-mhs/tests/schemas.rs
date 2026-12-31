@@ -83,93 +83,129 @@ fn manifest_round_trips() {
 
 #[test]
 fn examples_parse_into_types() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    // The vocabulary scan covers the top-level examples and the fleet
+    // adapter proofs under examples/fleet/. The fleet directory is
+    // optional on purpose: a tree without proofs still passes.
+    for dir in [root.clone(), root.join("fleet")] {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
-        }
-        let text = std::fs::read_to_string(&path).unwrap();
-        let v: Value =
-            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        // every example declares which type it exemplifies
-        let ty = v["$type"]
-            .as_str()
-            .expect("examples carry a $type discriminator")
-            .to_string();
-        // The four vocabulary examples are parsed as the bare types, so
-        // the discriminator is removed first (the manifest vocabulary is
-        // strict and refuses unknown fields on purpose).
-        let mut bare = v.clone();
-        if let Some(obj) = bare.as_object_mut() {
-            obj.remove("$type");
-        }
-        match ty.as_str() {
-            "DeviceManifest" => {
-                let _: DeviceManifest = serde_json::from_value(bare).unwrap();
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
             }
-            "SafetyEnvelope" => {
-                let _: SafetyEnvelope = serde_json::from_value(bare).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let v: Value =
+                serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            // every example declares which type it exemplifies
+            let ty = v["$type"]
+                .as_str()
+                .expect("examples carry a $type discriminator")
+                .to_string();
+            // The vocabulary examples are parsed as the bare types, so the
+            // `$`-namespaced fields are removed first: `$type` is the
+            // discriminator and `$note`/`$witness` are the fleet proofs'
+            // doc-extension namespace (the manifest vocabulary is strict and
+            // refuses unknown fields on purpose — doc fields must never
+            // fake their way into a wire type).
+            let mut bare = v.clone();
+            if let Some(obj) = bare.as_object_mut() {
+                obj.retain(|k, _| !k.starts_with('$'));
             }
-            "Command" => {
-                let _: Command = serde_json::from_value(bare).unwrap();
-            }
-            "Sample" => {
-                let _: Sample = serde_json::from_value(bare).unwrap();
-            }
-            // Round-2 runnable scenarios: the typed file format behind the
-            // cookbook. `tests/scenarios.rs` runs each one; here it only
-            // has to parse.
-            "Scenario" => {
-                let _: quilt_mhs::mhs::scenario::Scenario =
-                    serde_json::from_value(v.clone()).unwrap();
-            }
-            // Phase-215 scenario files: vocabulary-only until the scenario
-            // runner lands. We still hold them to their contract: every
-            // step is a real Command, every MCP argument set names a device
-            // and a channel, every CLI session is a list of command lines.
-            "Program" => {
-                let steps = v["steps"].as_array().expect("Program.steps is an array");
-                assert!(
-                    !steps.is_empty(),
-                    "{}: Program with no steps",
-                    path.display()
-                );
-                for s in steps {
-                    let _: Command = serde_json::from_value(s.clone())
-                        .unwrap_or_else(|e| panic!("{}: bad step: {e}", path.display()));
+            match ty.as_str() {
+                "DeviceManifest" => {
+                    let _: DeviceManifest = serde_json::from_value(bare).unwrap();
                 }
+                "SafetyEnvelope" => {
+                    let _: SafetyEnvelope = serde_json::from_value(bare).unwrap();
+                }
+                "Command" => {
+                    let _: Command = serde_json::from_value(bare).unwrap();
+                }
+                "Sample" => {
+                    let _: Sample = serde_json::from_value(bare).unwrap();
+                }
+                // Round-2 runnable scenarios: the typed file format behind the
+                // cookbook. `tests/scenarios.rs` runs each one; here it only
+                // has to parse.
+                "Scenario" => {
+                    let _: quilt_mhs::mhs::scenario::Scenario =
+                        serde_json::from_value(v.clone()).unwrap();
+                }
+                // Phase-215 scenario files: vocabulary-only until the scenario
+                // runner lands. We still hold them to their contract: every
+                // step is a real Command, every MCP argument set names a device
+                // and a channel, every CLI session is a list of command lines.
+                "Program" => {
+                    let steps = v["steps"].as_array().expect("Program.steps is an array");
+                    assert!(
+                        !steps.is_empty(),
+                        "{}: Program with no steps",
+                        path.display()
+                    );
+                    for s in steps {
+                        let _: Command = serde_json::from_value(s.clone())
+                            .unwrap_or_else(|e| panic!("{}: bad step: {e}", path.display()));
+                    }
+                }
+                "McpToolTrace" => {
+                    assert!(v["tool"].is_string(), "{}: tool name", path.display());
+                    assert!(
+                        v["arguments"]["device"].is_string(),
+                        "{}: arguments.device",
+                        path.display()
+                    );
+                    assert!(
+                        v["arguments"]["channel"].is_string(),
+                        "{}: arguments.channel",
+                        path.display()
+                    );
+                    assert!(
+                        v["expected_return"]["device"].is_string(),
+                        "{}: expected_return",
+                        path.display()
+                    );
+                }
+                "CliSession" => {
+                    let cmds = v["commands"]
+                        .as_array()
+                        .expect("CliSession.commands is an array");
+                    assert!(!cmds.is_empty(), "{}: empty session", path.display());
+                    assert!(
+                        cmds.iter().all(|c| c.is_string()),
+                        "{}: commands are strings",
+                        path.display()
+                    );
+                }
+                // Fleet adapter proofs: a witnessed program receipt IS the
+                // committed wire type (the three real fields), so it parses
+                // as one; the `$witness` sidecar stays outside it.
+                "ProgramReceipt" => {
+                    let _: ProgramReceipt = serde_json::from_value(bare).unwrap();
+                }
+                // A SampleBatch is a batch envelope used by the telemetry
+                // proof to expand one real box-state snapshot into many
+                // Samples. The batch fields are documentation; what the port
+                // consumes is `samples[]`, and every element must be a real
+                // Sample (same idiom as Program.steps over Commands).
+                "SampleBatch" => {
+                    let arr = v["samples"]
+                        .as_array()
+                        .expect("SampleBatch.samples is an array");
+                    assert!(
+                        !arr.is_empty(),
+                        "{}: SampleBatch with no samples",
+                        path.display()
+                    );
+                    for s in arr {
+                        let _: Sample = serde_json::from_value(s.clone())
+                            .unwrap_or_else(|e| panic!("{}: bad sample: {e}", path.display()));
+                    }
+                }
+                other => panic!("unknown $type {other}"),
             }
-            "McpToolTrace" => {
-                assert!(v["tool"].is_string(), "{}: tool name", path.display());
-                assert!(
-                    v["arguments"]["device"].is_string(),
-                    "{}: arguments.device",
-                    path.display()
-                );
-                assert!(
-                    v["arguments"]["channel"].is_string(),
-                    "{}: arguments.channel",
-                    path.display()
-                );
-                assert!(
-                    v["expected_return"]["device"].is_string(),
-                    "{}: expected_return",
-                    path.display()
-                );
-            }
-            "CliSession" => {
-                let cmds = v["commands"]
-                    .as_array()
-                    .expect("CliSession.commands is an array");
-                assert!(!cmds.is_empty(), "{}: empty session", path.display());
-                assert!(
-                    cmds.iter().all(|c| c.is_string()),
-                    "{}: commands are strings",
-                    path.display()
-                );
-            }
-            other => panic!("unknown $type {other}"),
         }
     }
 }
