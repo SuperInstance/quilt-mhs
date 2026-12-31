@@ -587,9 +587,12 @@ fn the_server_answers_garbage_with_bad_request_and_never_panics() {
         ("5".into(), bad_request(None), vec!["not a number"]),
         ("true".into(), bad_request(None), vec!["not a boolean"]),
         ("\"text\"".into(), bad_request(None), vec!["not a string"]),
-        // An object, but not a request.
-        ("{}".into(), bad_request(None), vec!["no `method`"]),
-        (r#"{"method":5}"#.into(), bad_request(None), vec!["`method` must be a string"]),
+        // An object with no `id` is a notification, however broken: acted
+        // on where it can be, and never answered (the desync F7 found was
+        // this silence missing — see red_team_m4.rs r4). The framing
+        // failures above, where no id could be read at all, still answer.
+        ("{}".into(), Seen::Nothing, vec![]),
+        (r#"{"method":5}"#.into(), Seen::Nothing, vec![]),
         (r#"{"id":1,"method":5}"#.into(), bad_request(Some(1)), vec!["`method` must be a string"]),
         (r#"{"id":1,"method":"discover","jsonrpc":"2.0"}"#.into(), bad_request(Some(1)), vec!["`jsonrpc`"]),
         // An id that cannot be echoed gets `null`; one that can is echoed.

@@ -150,20 +150,11 @@ fn check_value(channel: &Channel, key: &str, value: &MhsValue) -> MhsResult<()> 
     Ok(())
 }
 
-/// The value an abort parks `channel` at ([`Channel::park_value`], A-9),
-/// in the channel's own kind: a `Float` for a number channel, the `Int`
-/// index for an enum. `None` when the channel has no range and is left as
-/// it is.
-///
-/// A parked value has to be one the channel itself accepts: `Float(0.0)`
-/// on an enum channel would be a value no command could ever write there,
-/// sitting in the state as if it were legitimate.
+/// The value an abort parks `channel` at: [`Channel::park_as_value`],
+/// the same rule (A-9) spelled in the channel's own kind, which never
+/// hands back a value the channel itself would refuse.
 fn parked(channel: &Channel) -> Option<MhsValue> {
-    let park = channel.park_value()?;
-    Some(match channel.kind {
-        ChannelKind::Enum => MhsValue::Int(park as i64),
-        _ => MhsValue::Float(park),
-    })
+    channel.park_as_value()
 }
 
 /// One simulated device: its manifest, the channel state it currently
@@ -472,11 +463,14 @@ impl SimDevice {
         }
     }
 
-    /// Park every ranged writable channel at its
-    /// [`park_value`](Channel::park_value) (A-9): zero when the range
+    /// Park every writable channel at its
+    /// [`park_as_value`](Channel::park_as_value) (A-9): zero when the range
     /// contains zero (a joint rests at 0°, it is not commanded to -90°),
-    /// otherwise the range floor (a heater or pump goes to its minimum).
-    /// Channels without a range are left as they are. This is what
+    /// otherwise the range floor (a heater or pump goes to its minimum),
+    /// `false` for a boolean, the empty string for a text channel. An
+    /// estop that leaves an enable live is not an estop, so a writable
+    /// channel is never simply left as it is — only a writable number or
+    /// enum with no declared range has no floor to park at. This is what
     /// [`abort`](MhsClient::abort) does to a device; clearing the latch
     /// afterwards does not un-park them.
     pub fn park(&mut self) {

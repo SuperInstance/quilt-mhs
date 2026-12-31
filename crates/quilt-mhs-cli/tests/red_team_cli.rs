@@ -659,45 +659,40 @@ fn a_wire_server_that_cannot_start_or_answer_is_a_transport_error() {
         let message = refused(&run(&args), "transport");
         assert!(message.contains(needle), "{args:?}: {message}");
     }
-    // A server that exits at once: the client may learn of it on the
-    // write or on the read, and both are a transport fault.
-    let dies = TempScript::new("dies", "exit 3");
-    let message = refused(&run(&["--wire", dies.name(), "discover"]), "transport");
-    assert!(
-        message.contains("connection closed") || message.contains("Broken pipe"),
-        "{message}"
-    );
-
-    // A server that answers garbage and exits: the garbage normally
-    // arrives and the read reports it, but if the child is gone by the
-    // time the request is flushed the write fails first. Either way the
-    // fault is the transport's — `refused` has already pinned the kind.
-    let garbage = TempScript::new("garbage", "echo 'starting up, please wait'\nexit 0");
-    let message = refused(&run(&["--wire", garbage.name(), "discover"]), "transport");
-    assert!(
-        message.contains("response is not JSON") || message.contains("Broken pipe"),
-        "{message}"
-    );
-
-    let not_a_response = TempScript::new(
-        "not-a-response",
-        "echo '{\"id\": 1, \"result\": []}'\nexit 0",
-    );
-    let message = refused(
-        &run(&["--wire", not_a_response.name(), "discover"]),
-        "transport",
-    );
-    assert!(
-        message.contains("response has no boolean `ok` member"),
-        "{message}"
-    );
-
-    let wrong_id = TempScript::new(
-        "wrong-id",
-        "echo '{\"id\": 99, \"ok\": true, \"result\": []}'\nexit 0",
-    );
-    let message = refused(&run(&["--wire", wrong_id.name(), "discover"]), "transport");
-    assert!(message.contains("response id mismatch"), "{message}");
+    // Every server that misbehaves this way is a transport fault, and the
+    // fault reaches the client by one of two roads: the child's line is
+    // there to be read (the read reports what it said), or the child is
+    // gone before the request flushes (the write fails with EPIPE). Which
+    // road wins is a scheduling race, so these cases pin the CLASS —
+    // `refused` has already pinned exit 1, empty stdout and kind
+    // `transport` — and name the fault the server's own misbehaviour
+    // should report when the read gets there first.
+    let misbehaving = [
+        ("dies", "exit 3", "connection closed"),
+        (
+            "garbage",
+            "echo 'starting up, please wait'\nexit 0",
+            "response is not JSON",
+        ),
+        (
+            "not-a-response",
+            "echo '{\"id\": 1, \"result\": []}'\nexit 0",
+            "response has no boolean `ok` member",
+        ),
+        (
+            "wrong-id",
+            "echo '{\"id\": 99, \"ok\": true, \"result\": []}'\nexit 0",
+            "response id mismatch",
+        ),
+    ];
+    for (name, body, needle) in misbehaving {
+        let script = TempScript::new(name, body);
+        let message = refused(&run(&["--wire", script.name(), "discover"]), "transport");
+        assert!(
+            message.contains(needle) || message.contains("Broken pipe"),
+            "{name}: expected {needle:?} or the write to fail, got {message}"
+        );
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════

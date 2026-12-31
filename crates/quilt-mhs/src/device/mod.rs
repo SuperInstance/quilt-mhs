@@ -57,6 +57,13 @@ pub struct SheetCell {
     pub range: Option<(f64, f64)>,
     /// Destructive writes need an interlock grant (the forking rule).
     pub destructive: bool,
+    /// The value an abort leaves this cell at, for cells whose value has
+    /// no numeric contract to park at (Bool, Str). None means "the contract
+    /// range parks it" for a numeric cell, and "nowhere safe is declared"
+    /// for the rest — which makes a writable cell of that kind an invalid
+    /// manifest (ManifestError::UnparkableWritable): an estop must not
+    /// guess whether a boolean parks on or off.
+    pub park: Option<MhsValue>,
 }
 
 /// A minimal reference quilt sheet. The device side of the bridge only
@@ -99,8 +106,34 @@ impl SheetRuntime {
                 value,
                 range,
                 destructive,
+                park: None,
             },
         );
+    }
+
+    /// Declare the value an abort leaves a cell at.
+    ///
+    /// This is the operator-side half of A-9, for the cells a contract
+    /// range cannot answer: a boolean or a text cell has no numeric floor
+    /// to fall back to, and the safe end — a scram parks engaged, an enable
+    /// parks off — is a fact about the machine, not a library default.
+    /// Refused with MhsError::Unknown for an unknown cell and
+    /// MhsError::BadValue for a value the cell's own kind would not accept,
+    /// because a park value no command could ever write there is a hazard
+    /// rather than a safe state.
+    pub fn declare_park(&mut self, name: &str, value: MhsValue) -> MhsResult<()> {
+        let c = self
+            .cells
+            .get_mut(name)
+            .ok_or_else(|| MhsError::Unknown(name.to_string()))?;
+        let kind = ChannelKind::of(&c.value);
+        if !kind.accepts(&value) {
+            return Err(MhsError::BadValue(format!(
+                "'{name}' is a {kind:?} cell; it cannot park at {value:?}"
+            )));
+        }
+        c.park = Some(value);
+        Ok(())
     }
 
     /// The current value of a cell, or `None` if no cell has that name.
@@ -227,6 +260,12 @@ impl QuiltDeviceProfile {
             None,
             true,
         );
+        // A scram is the case an estop must not guess about: the safe end
+        // of this boolean is ENGAGED, so an abort parks it true. An enable
+        // would declare the other way; the library never picks for you.
+        sheet
+            .declare_park("engine.scram", MhsValue::Bool(true))
+            .expect("the demo sheet declares its scram");
         sheet.define(
             "log.line",
             SheetCellKind::Formula,
@@ -296,6 +335,7 @@ impl QuiltDeviceProfile {
                 range: c.range,
                 destructive: c.destructive,
                 kind: ChannelKind::of(&c.value),
+                park: c.park.clone(),
             };
             if let Some(range) = c.range {
                 limits.insert(name.clone(), range);
@@ -498,11 +538,25 @@ impl MhsClient for QuiltDeviceProfile {
             .map(|(n, _)| n.clone())
             .collect();
         for n in names {
-            // Park value (A-9): zero when the contract contains zero,
-            // otherwise the contract floor — see `Channel::park_value`.
-            if let Some((lo, hi)) = self.sheet.cells.get(&n).and_then(|c| c.range) {
-                let park = if lo <= 0.0 && 0.0 <= hi { 0.0 } else { lo };
-                self.sheet.set(&n, MhsValue::Float(park)).ok();
+            // Park value (A-9) through the one rule, Channel::park_as_value:
+            // the cell's declared park where it has one (a scram parks
+            // engaged; an enable parks off — see SheetRuntime::declare_park),
+            // otherwise zero when the contract contains zero and the
+            // contract floor otherwise. A cell with neither has nothing
+            // safe to go to and is left as it is.
+            if let Some(cell) = self.sheet.cells.get(&n) {
+                let channel = Channel {
+                    name: n.clone(),
+                    unit: None,
+                    writable: true,
+                    range: cell.range,
+                    destructive: cell.destructive,
+                    kind: ChannelKind::of(&cell.value),
+                    park: cell.park.clone(),
+                };
+                if let Some(park) = channel.park_as_value() {
+                    self.sheet.set(&n, park).ok();
+                }
             }
         }
         self.grants.clear();

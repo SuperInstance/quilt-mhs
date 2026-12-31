@@ -62,6 +62,9 @@ impl MhsValue {
     /// A number becomes [`MhsValue::Int`] when it is an integer that fits
     /// `i64`, and [`MhsValue::Float`] otherwise; the spelling is kept
     /// (`65` → `Int(65)`, `65.0` → `Float(65.0)`, `65.5` → `Float(65.5)`).
+    /// An integer too large for `i64` is [`MhsError::BadValue`], not a
+    /// float: a widened integer is a different number, and a value the
+    /// envelope would then police under a shape it never was.
     /// Strings, booleans and null map one-to-one. Arrays and objects have
     /// no MHS representation and are rejected with
     /// [`MhsError::BadValue`], as is any non-finite number
@@ -74,6 +77,16 @@ impl MhsValue {
             serde_json::Value::Number(n) => {
                 if let Some(i) = n.as_i64() {
                     return Ok(MhsValue::Int(i));
+                }
+                // An integer that does not fit i64 has no honest
+                // representation here: widening it to a Float would send a
+                // different number than the one written (18446744073709551615
+                // becomes 1.8446744073709552e19), and the envelope would
+                // then range-check the substitute. Refuse it by name.
+                if n.is_u64() {
+                    return Err(MhsError::BadValue(format!(
+                        "integer {n} is beyond the i64 this envelope carries"
+                    )));
                 }
                 match n.as_f64() {
                     Some(f) if f.is_finite() => Ok(MhsValue::Float(f)),
@@ -205,6 +218,17 @@ pub struct Channel {
     /// existed keep their meaning.
     #[serde(default)]
     pub kind: ChannelKind,
+    /// The value an abort parks this channel at, for the channels whose
+    /// kind has no numeric axis to fall back on (`Bool`, `Text`).
+    ///
+    /// The safe end of a boolean is the vendor's to know and nobody
+    /// else's: parking an enable at `false` is right for a laser and
+    /// dead wrong for a scram, which parks ENGAGED. So it is declared,
+    /// never guessed — see [`Self::park_as_value`] and
+    /// [`ManifestError::UnparkableWritable`]. It must be a value the
+    /// channel itself accepts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub park: Option<MhsValue>,
 }
 
 /// Safety envelope a device declares and enforces. The announcement says the
@@ -282,9 +306,34 @@ impl Channel {
         }
     }
 
-    /// [`Self::park_value`] as an [`MhsValue`].
+    /// [`Self::park_value`] as an [`MhsValue`], in the shape this channel
+    /// accepts: an `Int` index for an enum, a `Float` for a number. A
+    /// parked value has to be one a command could itself have written —
+    /// `Float(0.0)` on an enum channel would sit in the state as if it
+    /// were legitimate.
+    ///
+    /// A channel with no numeric axis has a safe end too, and an estop
+    /// that leaves it live is not an estop: a boolean parks `false` (an
+    /// enable off, a shutter closed, a pump de-energised), a text channel
+    /// parks the empty string. `None` is left for the one case with no
+    /// declared floor: a number or enum channel with no range.
+    ///
+    /// A declared `park` wins, because the safe end of a boolean or a
+    /// text channel is the vendor's to declare (a scram parks engaged, an
+    /// enable parks off); a channel with no declared park and no numeric
+    /// axis has no honest park value, and [`DeviceManifest::validate`]
+    /// refuses it rather than guessing.
     pub fn park_as_value(&self) -> Option<MhsValue> {
-        self.park_value().map(MhsValue::Float)
+        if let Some(park) = &self.park {
+            if self.kind.accepts(park) {
+                return Some(park.clone());
+            }
+        }
+        let park = self.park_value()?;
+        Some(match self.kind {
+            ChannelKind::Enum => MhsValue::Int(park as i64),
+            _ => MhsValue::Float(park),
+        })
     }
 
     /// Is `value` inside the channel's declared range? `None` when the
@@ -332,8 +381,10 @@ impl DeviceManifest {
     ///    [`ManifestError::UnknownLimitChannel`] (names a declared channel)
     ///    and [`ManifestError::UnknownRateLimitChannel`] (names a writable
     ///    channel), then [`ManifestError::UnrangedKind`];
-    /// 5. coverage: [`ManifestError::UnenforcedWritable`] for every
-    ///    writable number channel;
+    /// 5. coverage: [`ManifestError::UnparkableWritable`] for every
+    ///    writable `Bool`/`Text` channel with no declared park value, and
+    ///    [`ManifestError::UnenforcedWritable`] for every writable channel
+    ///    with a numeric axis (`Number` or `Enum`);
     /// 6. interlock: [`ManifestError::DestructiveUnguarded`];
     /// 7. agreement: [`ManifestError::LimitOutsideRange`].
     ///
@@ -423,8 +474,24 @@ impl DeviceManifest {
             }
         }
 
+        // A channel with no numeric axis parks only where the manifest
+        // says it does: the safe end of a boolean is the vendor's to know,
+        // and an estop that guesses un-parks something (a scram parks
+        // engaged, an enable parks off). Refused rather than guessed.
         for ch in &self.writable {
-            if ch.kind == ChannelKind::Number
+            if !ch.kind.is_ranged() && !self.parkable(ch) {
+                return Err(ManifestError::UnparkableWritable {
+                    channel: ch.name.clone(),
+                    kind: ch.kind,
+                });
+            }
+        }
+
+        // A numeric axis is the one thing an agent can push without asking:
+        // a number has no other bound, and an enum index is the same axis
+        // spelled as a position.
+        for ch in &self.writable {
+            if ch.kind.is_ranged()
                 && ch.range.is_none()
                 && !self.safety.channel_limits.contains_key(&ch.name)
             {
@@ -458,6 +525,13 @@ impl DeviceManifest {
         }
 
         Ok(())
+    }
+
+    /// Can an abort park this channel? Either it declares a park value the
+    /// channel itself accepts, or its kind has a numeric axis whose range
+    /// supplies one ([`Channel::park_value`]).
+    fn parkable(&self, ch: &Channel) -> bool {
+        ch.park.as_ref().is_some_and(|v| ch.kind.accepts(v)) || ch.park_value().is_some()
     }
 
     /// The writable channel named `name`, if the manifest has one. Write
@@ -581,14 +655,29 @@ pub enum ManifestError {
         /// The channel's kind, which cannot be ranged.
         kind: ChannelKind,
     },
-    /// A writable number channel has neither a `range` nor a
-    /// `channel_limits` entry. This is the one omission that is unsafe by
-    /// default: every other gap in a manifest narrows what an agent may
-    /// do, but an unbounded setpoint accepts any number an agent sends.
-    /// Readable channels may be unenforced (nothing writes them), and
-    /// `Bool`/`Text`/`Enum` writables have no numeric axis to bound.
+    /// A writable `Bool` or `Text` channel declares no `park` value it
+    /// accepts, so an abort has nowhere safe to put it. The safe end of a
+    /// boolean is not a library guess: parking an enable at `false` stops
+    /// a laser and un-trips a scram, and the second one is the accident.
+    /// Declare the value ([`Channel::park`]) — or, for a boolean that
+    /// reads a limit rather than commands one, declare it readable.
+    UnparkableWritable {
+        /// The writable channel no abort could park.
+        channel: String,
+        /// The channel's kind, which has no numeric axis to fall back on.
+        kind: ChannelKind,
+    },
+    /// A writable channel with a numeric axis (`Number`, or the index of
+    /// an `Enum`) has neither a `range` nor a `channel_limits` entry.
+    /// This is the one omission that is unsafe by default: every other
+    /// gap in a manifest narrows what an agent may do, but an unbounded
+    /// setpoint — or an objective position with no travel declared —
+    /// accepts any number an agent sends, and an enum index is a number
+    /// the mechanism drives to. Readable channels may be unenforced
+    /// (nothing writes them), and `Bool`/`Text` writables have no numeric
+    /// axis to bound: they park instead ([`Channel::park_as_value`]).
     UnenforcedWritable {
-        /// The writable number channel with no bound.
+        /// The writable numeric-axis channel with no bound.
         channel: String,
     },
     /// A channel is marked destructive while `destructive_requires_grant`
@@ -641,9 +730,13 @@ impl std::fmt::Display for ManifestError {
             ManifestError::UnrangedKind { channel, kind } => {
                 write!(f, "channel '{channel}' is {kind:?} and cannot be ranged")
             }
+            ManifestError::UnparkableWritable { channel, kind } => write!(
+                f,
+                "writable {kind:?} channel '{channel}' declares no park value an abort could leave it at"
+            ),
             ManifestError::UnenforcedWritable { channel } => write!(
                 f,
-                "writable number channel '{channel}' has neither a range nor a channel limit"
+                "writable channel '{channel}' has a numeric axis but neither a range nor a channel limit"
             ),
             ManifestError::DestructiveUnguarded { channel } => write!(
                 f,

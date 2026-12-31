@@ -234,11 +234,14 @@ fn a_rate_limit_on_a_channel_that_is_not_writable_is_rejected() {
     );
 }
 
+// A writable Bool or Text channel declares where an estop leaves it: the
+// library will not guess a safe end (see UnparkableWritable).
 fn bool_writable(name: &str) -> Channel {
     Channel {
         name: name.into(),
         writable: true,
         kind: ChannelKind::Bool,
+        park: Some(MhsValue::Bool(false)),
         ..Default::default()
     }
 }
@@ -248,6 +251,7 @@ fn text_writable(name: &str) -> Channel {
         name: name.into(),
         writable: true,
         kind: ChannelKind::Text,
+        park: Some(MhsValue::Str(String::new())),
         ..Default::default()
     }
 }
@@ -322,20 +326,32 @@ fn a_writable_number_channel_with_no_bound_is_rejected() {
     );
 }
 
-/// Only writable NUMBER channels must be bounded: a readable number has
-/// nothing to enforce, and bool/text/enum writables have no numeric axis.
+/// Only writable channels with a NUMERIC axis must be bounded: a readable
+/// channel has nothing to enforce, and bool/text writables have no numeric
+/// axis — an enum index does, so an unbounded enum is refused.
 #[test]
 fn readable_and_non_numeric_channels_need_no_bound() {
     let mut m = mock_thermal();
     m.readable[0].range = None; // bath.temperature: readable, unbounded
     m.writable.push(bool_writable("pump.on"));
     m.writable.push(text_writable("log.note"));
+    assert_eq!(m.validate(), Ok(()));
+    // The enum index IS a numeric axis: the same channel unbounded fails,
+    // and bounded it validates.
     m.writable.push(Channel {
         name: "mode".into(),
         writable: true,
         kind: ChannelKind::Enum,
         ..Default::default()
     });
+    assert_eq!(
+        m.validate(),
+        Err(ManifestError::UnenforcedWritable {
+            channel: "mode".into()
+        })
+    );
+    let last = m.writable.last_mut().unwrap();
+    last.range = Some((0.0, 3.0));
     assert_eq!(m.validate(), Ok(()));
 }
 
@@ -418,7 +434,7 @@ fn every_manifest_error_has_a_schema_and_a_message() {
     // The schema exists (an error report is something a tool can validate)
     let schema = serde_json::to_value(schemars::schema_for!(ManifestError)).unwrap();
     let variants = schema["oneOf"].as_array().expect("externally tagged enum");
-    assert_eq!(variants.len(), 14, "one schema arm per rule");
+    assert_eq!(variants.len(), 15, "one schema arm per rule");
     // Every variant renders something that names its subject
     let cases = [
         ManifestError::EmptyDeviceId,
@@ -443,6 +459,10 @@ fn every_manifest_error_has_a_schema_and_a_message() {
         ManifestError::UnknownLimitChannel("c".into()),
         ManifestError::UnknownRateLimitChannel("c".into()),
         ManifestError::UnrangedKind {
+            channel: "c".into(),
+            kind: ChannelKind::Bool,
+        },
+        ManifestError::UnparkableWritable {
             channel: "c".into(),
             kind: ChannelKind::Bool,
         },
@@ -537,11 +557,12 @@ fn from_json_maps_each_json_shape() {
     );
     assert_eq!(MhsValue::from_json(json!(true)), Ok(MhsValue::Bool(true)));
     assert_eq!(MhsValue::from_json(json!(null)), Ok(MhsValue::Null));
-    // an integer beyond i64 has only the Float representation left
-    assert_eq!(
-        MhsValue::from_json(json!(u64::MAX)),
-        Ok(MhsValue::Float(u64::MAX as f64))
-    );
+    // an integer beyond i64 has no representation here at all: widening it
+    // would be a different number, so it is refused, not converted
+    match MhsValue::from_json(json!(u64::MAX)) {
+        Err(MhsError::BadValue(msg)) => assert!(msg.contains(&u64::MAX.to_string()), "{msg}"),
+        other => panic!("expected bad_value, got {other:?}"),
+    }
 }
 
 #[test]

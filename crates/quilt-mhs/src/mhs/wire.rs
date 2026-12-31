@@ -774,6 +774,14 @@ fn encode(response: &Response) -> String {
     })
 }
 
+/// What a malformed line draws: its error when it asked for one, and
+/// nothing at all when it was a notification. The line was still read and,
+/// if it was executable, acted on — the silence is the contract, so an
+/// error can never be the one extra line that desyncs the stream.
+fn owed(id: Option<u64>, kind: WireErrorKind, message: impl Into<String>) -> Option<String> {
+    id.map(|id| failure(Some(id), kind, message))
+}
+
 /// The response line for a protocol-level failure.
 fn failure(id: Option<u64>, kind: WireErrorKind, message: impl Into<String>) -> String {
     encode(&Response {
@@ -789,6 +797,15 @@ fn failure(id: Option<u64>, kind: WireErrorKind, message: impl Into<String>) -> 
 /// malformed line always gets the same answer: JSON, object, `id`,
 /// unexpected members, `method`, `params`, then the method's own
 /// parameters — all before the client is called.
+///
+/// The `id` is what decides whether an answer is owed, so once it has been
+/// read every failure goes through [`owed`]: a request is answered even
+/// when it is broken, a notification never is. The only failures answered
+/// with a null id are the framing failures before the id could be read at
+/// all — a line that is not JSON, not an object, not UTF-8, too long, or
+/// carrying an `id` that is neither an unsigned integer nor null. Those
+/// cannot be told from a request, and a client that cannot be identified
+/// is exactly the one that needs telling.
 fn answer<C: MhsClient + ?Sized>(client: &mut C, allow_faults: bool, line: &str) -> Option<String> {
     let line = line.trim();
     if line.is_empty() {
@@ -838,38 +855,32 @@ fn answer<C: MhsClient + ?Sized>(client: &mut C, allow_faults: bool, line: &str)
         .keys()
         .find(|key| !matches!(key.as_str(), "method" | "params"))
     {
-        return Some(failure(
+        return owed(
             id,
             WireErrorKind::BadRequest,
             format!("request has an unexpected member `{unexpected}`"),
-        ));
+        );
     }
     let method = match request.remove("method") {
         Some(Value::String(method)) => method,
         Some(other) => {
-            return Some(failure(
+            return owed(
                 id,
                 WireErrorKind::BadRequest,
                 format!("`method` must be a string, not {}", json_type_name(&other)),
-            ))
+            )
         }
-        None => {
-            return Some(failure(
-                id,
-                WireErrorKind::BadRequest,
-                "request has no `method`",
-            ))
-        }
+        None => return owed(id, WireErrorKind::BadRequest, "request has no `method`"),
     };
     let mut params = match request.remove("params") {
         None => Map::new(),
         Some(Value::Object(params)) => params,
         Some(other) => {
-            return Some(failure(
+            return owed(
                 id,
                 WireErrorKind::BadRequest,
                 format!("`params` must be an object, not {}", json_type_name(&other)),
-            ))
+            )
         }
     };
 

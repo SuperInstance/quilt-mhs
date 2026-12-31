@@ -88,6 +88,17 @@
           "description": "Channel name, e.g. `bath.setpoint`, `joint1.target`.",
           "type": "string"
         },
+        "park": {
+          "description": "The value an abort parks this channel at, for the channels whose kind has no numeric axis to fall back on (`Bool`, `Text`).\n\nThe safe end of a boolean is the vendor's to know and nobody else's: parking an enable at `false` is right for a laser and dead wrong for a scram, which parks ENGAGED. So it is declared, never guessed — see [`Self::park_as_value`] and [`ManifestError::UnparkableWritable`]. It must be a value the channel itself accepts.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MhsValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "range": {
           "description": "Declared numeric range, if any. The MHS driver \"enforces\" safety limits (press, 2026-08-27); we model enforcement per channel.",
           "type": [
@@ -151,6 +162,72 @@
           "enum": [
             "enum"
           ]
+        }
+      ]
+    },
+    "MhsValue": {
+      "description": "A scalar value crossing the MHS boundary. Deliberately tiny: the press surface is \"read\" (get temperature) / \"write\" (set temperature) style primitives, so scalars plus null cover the announced shape without inventing container semantics.",
+      "oneOf": [
+        {
+          "description": "No value: a channel that has never been written, or a local cell before its first bind. Not a number — every channel kind refuses a `Null` write.",
+          "type": "string",
+          "enum": [
+            "Null"
+          ]
+        },
+        {
+          "description": "A boolean. Shutter open/closed, scram, enable.",
+          "type": "object",
+          "required": [
+            "Bool"
+          ],
+          "properties": {
+            "Bool": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A signed integer. [`MhsValue::from_json`] picks this variant whenever a JSON number is written without a fraction or exponent and fits in `i64` (`65` is `Int`; `65.0` is `Float`).",
+          "type": "object",
+          "required": [
+            "Int"
+          ],
+          "properties": {
+            "Int": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A floating-point number. The envelope refuses non-finite floats (NaN, ±∞) at the write boundary: NaN compares false against every bound, so it slips past any check phrased as \"greater than the limit\", and once it reaches a device clock or a lagging channel it never leaves.",
+          "type": "object",
+          "required": [
+            "Float"
+          ],
+          "properties": {
+            "Float": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Free text. Sample IDs, log lines, operator notes.",
+          "type": "object",
+          "required": [
+            "Str"
+          ],
+          "properties": {
+            "Str": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
