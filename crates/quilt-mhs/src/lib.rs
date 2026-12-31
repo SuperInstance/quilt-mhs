@@ -33,6 +33,7 @@
 
 pub mod controller;
 pub mod device;
+pub mod mcp;
 pub mod mhs;
 
 pub use controller::QuiltMhsAdapter;
@@ -40,3 +41,5 @@ pub use device::{QuiltDeviceProfile, SheetCellKind, SheetRuntime};
 pub use mhs::client::MhsClient;
 pub use mhs::mock::MockMHS;
 pub use mhs::scenario::Scenario;
+#[cfg(feature = "audit")]
+pub mod audit;

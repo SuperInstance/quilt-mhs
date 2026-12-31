@@ -16,9 +16,12 @@ documentation.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 schemars = { workspace = true }
+sha2 = { workspace = true, optional = true }
 
 [features]
 default = []
+# Tamper-evident audit log over any transport (SHA-256 hash chain).
+audit = ["dep:sha2"]
 
 [[bin]]
 name = "gen-schemas"

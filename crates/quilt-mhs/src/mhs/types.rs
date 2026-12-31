@@ -716,6 +716,24 @@ pub struct AbortReceipt {
     pub latched: bool,
 }
 
+/// The verdict of a dry-run write ([`MhsClient::preflight`]): what the
+/// device would say about `value` on `channel`, decided without touching
+/// the device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PreflightReport {
+    /// True when nothing in the envelope refuses the value. A destructive
+    /// channel can be `accepted` and still `requires_grant`.
+    pub accepted: bool,
+    /// Every reason the envelope refuses the value, in the order the
+    /// device checks them (kind, range, limit, rate). Empty when accepted.
+    pub violations: Vec<String>,
+    /// True when the channel is destructive and the device requires an
+    /// interlock grant for it. Preflight cannot know whether a grant is
+    /// held on transports that only publish a manifest, so this is a
+    /// requirement, not a verdict.
+    pub requires_grant: bool,
+}
+
 /// Errors crossing the MHS boundary. Safety violations are first-class:
 /// a rejected write never changes device state.
 ///
