@@ -1,0 +1,129 @@
+{
+  "$type": "DeviceManifest",
+  "device_id": "perspect-runtime-01",
+  "model": "perspect 0.2 runtime (tape-fed observation layer)",
+  "firmware": "perspect-0.2.0 / perspect-runtime (crates/perspect-runtime)",
+  "tags": [
+    "PORT 2 fit, honest notes: perspect-runtime is a quilt-runtime-shaped substrate (scan -> unite ticks -> content-address window -> pull renders), so it maps onto their controller/device split as a QuiltDeviceProfile whose channels are its tape/tick/render counters.",
+    "LOOSE FIT #1: renders are multi-frame encoded sequences, not scalars \u2014 MhsValue is scalar-only, so only graded_count/digest are addressable through MHS; the render itself has to ride a side channel.",
+    "LOOSE FIT #2: tape lines are content-addressed (digest per window); Sample and manifest carry no digest field, so digest.head is exposed as a Str channel value \u2014 stringly-typed until the real spec lands.",
+    "LOOSE FIT #3: perspect orders by HLC ('no wall-clock authority', tick::unite); MHS Sample.t is device-local f64 seconds. Composes cleanly as long as one runtime owns the projection; breaks under federation where two clocks meet (their federation tests only ever run one process clock today).",
+    "TICK maps to poll/unite: one Tick per source per cycle, monotonic by construction. FORGET maps to the graceful STOP path (runtime halts, tape sealed at head)."
+  ],
+  "readable": [
+    {
+      "name": "tick.clock_s",
+      "writable": false,
+      "destructive": false,
+      "unit": "s",
+      "range": [
+        0.0,
+        1e+18
+      ]
+    },
+    {
+      "name": "tape.head_seq",
+      "writable": false,
+      "destructive": false,
+      "unit": "count",
+      "range": [
+        0.0,
+        1000000000000.0
+      ]
+    },
+    {
+      "name": "tape.line_count",
+      "writable": false,
+      "destructive": false,
+      "unit": "count",
+      "range": [
+        0.0,
+        1000000000000.0
+      ]
+    },
+    {
+      "name": "window.record_count",
+      "writable": false,
+      "destructive": false,
+      "unit": "count",
+      "range": [
+        0.0,
+        1000000000.0
+      ]
+    },
+    {
+      "name": "render.graded_count",
+      "writable": false,
+      "destructive": false,
+      "unit": "count",
+      "range": [
+        0.0,
+        1000000.0
+      ]
+    },
+    {
+      "name": "digest.head",
+      "writable": false,
+      "destructive": false,
+      "unit": "sha256-hex"
+    },
+    {
+      "name": "view.latest_path",
+      "writable": false,
+      "destructive": false,
+      "unit": "path"
+    }
+  ],
+  "writable": [
+    {
+      "name": "tap.source_path",
+      "writable": true,
+      "destructive": false
+    },
+    {
+      "name": "window.size",
+      "writable": true,
+      "destructive": false,
+      "unit": "count",
+      "range": [
+        1.0,
+        100000.0
+      ]
+    }
+  ],
+  "safety": {
+    "channel_limits": {
+      "tick.clock_s": [
+        0.0,
+        1e+18
+      ],
+      "tape.head_seq": [
+        0.0,
+        1000000000000.0
+      ],
+      "tape.line_count": [
+        0.0,
+        1000000000000.0
+      ],
+      "window.record_count": [
+        0.0,
+        1000000000.0
+      ],
+      "render.graded_count": [
+        0.0,
+        1000000.0
+      ],
+      "window.size": [
+        1.0,
+        100000.0
+      ]
+    },
+    "max_write_rate_hz": {
+      "tap.source_path": 0.1,
+      "window.size": 0.1
+    },
+    "destructive_requires_grant": true,
+    "abort_supported": true
+  },
+  "transport": "in-process-jsonl"
+}

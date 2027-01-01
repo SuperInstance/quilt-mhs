@@ -1,0 +1,31 @@
+{
+  "$type": "ProgramReceipt",
+  "accepted_steps": 3,
+  "completed": true,
+  "abort_reason": null,
+  "$witness": {
+    "note": "This receipt is expressible in mhs-program-receipt.schema.json EXACTLY (the three fields above). Everything that makes it TRUE on our fleet lives outside their schema and rides in a quilt-cell/v1 envelope: raw_sha256 of collector.log, payload_sha256, tape seq range, record head digest, host clock ts. Composition rule: mhs receipt = payload; quilt-cell/v1 = evidence wrapper. Map, don't merge.",
+    "evidence": [
+      {
+        "field": "collector.log 60 lines all rc=0",
+        "their_slot": "(none \u2014 receipt carries no per-step detail)",
+        "ours": "witnessed via fleet-cell payload_sha256"
+      },
+      {
+        "field": "tape head 2246086bb2...",
+        "their_slot": "(none \u2014 no digest field in ProgramReceipt)",
+        "ours": "chain root for cross-verify (J-B)"
+      },
+      {
+        "field": "exit=0",
+        "their_slot": "completed: true (lossy: exit!=0 and abort collapse to the same bool)",
+        "ours": "separate field"
+      },
+      {
+        "field": "command_argv exact",
+        "their_slot": "(none \u2014 steps are the program, not its provenance)",
+        "ours": "fleet-cell command_argv"
+      }
+    ]
+  }
+}

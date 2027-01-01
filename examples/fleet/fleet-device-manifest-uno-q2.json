@@ -1,0 +1,174 @@
+{
+  "$type": "DeviceManifest",
+  "device_id": "uno-q2",
+  "model": "Arduino UNO Q (QRB2210 / QCM2290 'imola')",
+  "firmware": "unmeasured \u2014 recon 2026-12-30 (reports/unoq-first-contact.md)",
+  "tags": [
+    "QRB2210 ('imola', QCM2290 family): 4x Kryo-V2 (Cortex-A53 class) @ 2.016 GHz measured; Adreno 702 devfreq max 844.8 MHz measured; ARMv8.0 \u2014 no dotprod/i8mm.",
+    "No user-accessible NPU: Hexagon FastRPC driver won't bind (missing DT config), Vulkan Turnip hits ErrorDeviceLost, OpenCL reports 0 devices (arkavo teardown + fleet re-verification, 2026-12-30).",
+    "NO ROOT: adb root refused, polkit-blocked. Every channel here is reachable from an unprivileged user session only \u2014 the envelope must live in the driver, not in sudo.",
+    "3.6 GiB usable RAM; 9.8 G root eMMC with 2.6 G free (73% used) measured 2026-12-30.",
+    "Factory clock skewed -474.7 d \u2014 KEPT, never NTP-corrected: experiment #8 proved a skewed clock is legal HLC input (3 clocks, one digest). Do not 'fix' this before modeling it: MHS Sample.t is device-local and skew-tolerant by construction.",
+    "box-state deployed (same box-state/v1 sensor as thor-01); transport is key-auth SSH direct over USB-C at 192.168.55.100, adb fallback never needed (#15).",
+    "swap.free_kib upper bound is an envelope, not a measurement \u2014 uno-q2 swap size unmeasured."
+  ],
+  "readable": [
+    {
+      "name": "boxstate.load_1min",
+      "writable": false,
+      "destructive": false,
+      "unit": "load",
+      "range": [
+        0.0,
+        16.0
+      ]
+    },
+    {
+      "name": "boxstate.load_5min",
+      "writable": false,
+      "destructive": false,
+      "unit": "load",
+      "range": [
+        0.0,
+        16.0
+      ]
+    },
+    {
+      "name": "boxstate.load_15min",
+      "writable": false,
+      "destructive": false,
+      "unit": "load",
+      "range": [
+        0.0,
+        16.0
+      ]
+    },
+    {
+      "name": "thermals.soc.temp_mC",
+      "writable": false,
+      "destructive": false,
+      "unit": "mC",
+      "range": [
+        0.0,
+        120000.0
+      ]
+    },
+    {
+      "name": "freqs.cpu_max_khz",
+      "writable": false,
+      "destructive": false,
+      "unit": "kHz",
+      "range": [
+        0.0,
+        2016000.0
+      ]
+    },
+    {
+      "name": "freqs.gpu_khz",
+      "writable": false,
+      "destructive": false,
+      "unit": "kHz",
+      "range": [
+        0.0,
+        844800.0
+      ]
+    },
+    {
+      "name": "mem.total_kib",
+      "writable": false,
+      "destructive": false,
+      "unit": "KiB",
+      "range": [
+        0.0,
+        4194304.0
+      ]
+    },
+    {
+      "name": "mem.available_kib",
+      "writable": false,
+      "destructive": false,
+      "unit": "KiB",
+      "range": [
+        0.0,
+        3774873.0
+      ]
+    },
+    {
+      "name": "swap.free_kib",
+      "writable": false,
+      "destructive": false,
+      "unit": "KiB",
+      "range": [
+        0.0,
+        10485760.0
+      ]
+    }
+  ],
+  "writable": [
+    {
+      "name": "run.state",
+      "writable": true,
+      "destructive": false,
+      "unit": "enum",
+      "range": [
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "program.submit",
+      "writable": true,
+      "destructive": true
+    }
+  ],
+  "safety": {
+    "channel_limits": {
+      "boxstate.load_1min": [
+        0.0,
+        16.0
+      ],
+      "boxstate.load_5min": [
+        0.0,
+        16.0
+      ],
+      "boxstate.load_15min": [
+        0.0,
+        16.0
+      ],
+      "thermals.soc.temp_mC": [
+        0.0,
+        120000.0
+      ],
+      "freqs.cpu_max_khz": [
+        0.0,
+        2016000.0
+      ],
+      "freqs.gpu_khz": [
+        0.0,
+        844800.0
+      ],
+      "mem.total_kib": [
+        0.0,
+        4194304.0
+      ],
+      "mem.available_kib": [
+        0.0,
+        3774873.0
+      ],
+      "swap.free_kib": [
+        0.0,
+        10485760.0
+      ],
+      "run.state": [
+        0.0,
+        1.0
+      ]
+    },
+    "max_write_rate_hz": {
+      "run.state": 0.0333
+    },
+    "destructive_requires_grant": true,
+    "abort_supported": true
+  },
+  "transport": "cli-ssh-over-usb"
+}

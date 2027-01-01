@@ -1,0 +1,210 @@
+{
+  "$type": "SampleBatch",
+  "title": "box-state/v1 -> mhs-telemetry-sample expansion of ONE real snapshot",
+  "source": "~/fleet-handoff/data/grid-poc-2026-12-30/samples/box-000.json (grid PoC, 2026-12-30, machine thor, fleet-evidence cell box.thor.state)",
+  "device": "thor-01",
+  "clock_note": "MHS Sample.t is device-local monotonic seconds; box-state/v1 carries unix wall clock. t = unix_ts - first unix_ts of the census. The wall origin is deliberately dropped: fleet edge boxes run skewed clocks (uno-q2 factory offset -474.7 d, legal as HLC input per experiment #8), so the family's time authority is csfl-sync HLC (csfl-hlc-kat/v1), which projects into t as a monotonic counter.",
+  "batch_shape": "one box-state snapshot = 25 scalar Samples (MhsValue is scalar-only; nested maps flatten to one channel per leaf)",
+  "samples": [
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_1min",
+      "value": {
+        "Float": 7.26
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_5min",
+      "value": {
+        "Float": 6.45
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "boxstate.load_15min",
+      "value": {
+        "Float": 6.04
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_cpu_soc_mss_uw",
+      "value": {
+        "Float": 16524480.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vdd_gpu_uw",
+      "value": {
+        "Float": 13376960.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.vin_sys_5v0_uw",
+      "value": {
+        "Float": 9274720.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.ina238_in1_uw",
+      "value": {
+        "Float": 54294780.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "rails.ina3221_in4_uw",
+      "value": {
+        "Float": 2012800.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.cpu-thermal.temp_mC",
+      "value": {
+        "Float": 45000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.cpu-thermal.trip_mC",
+      "value": {
+        "Float": 109000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.gpu-thermal.temp_mC",
+      "value": {
+        "Float": 43593.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.gpu-thermal.trip_mC",
+      "value": {
+        "Float": 109000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.soc012-thermal.temp_mC",
+      "value": {
+        "Float": 44656.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.soc012-thermal.trip_mC",
+      "value": {
+        "Float": 109000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.soc345-thermal.temp_mC",
+      "value": {
+        "Float": 42531.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.soc345-thermal.trip_mC",
+      "value": {
+        "Float": 109000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.tj-thermal.temp_mC",
+      "value": {
+        "Float": 45000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "thermals.tj-thermal.trip_mC",
+      "value": {
+        "Float": 114500.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "freqs.8188050000.vic_khz",
+      "value": {
+        "Float": 1107000000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "freqs.bwmgr_khz",
+      "value": {
+        "Float": 4266000000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "freqs.gpu-gpc-0_khz",
+      "value": {
+        "Float": 1575000000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "freqs.gpu-nvd-0_khz",
+      "value": {
+        "Float": 315000000.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "mem.total_kib",
+      "value": {
+        "Float": 128702716.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "mem.available_kib",
+      "value": {
+        "Float": 112103752.0
+      },
+      "t": 0.0
+    },
+    {
+      "device": "thor-01",
+      "channel": "swap.free_kib",
+      "value": {
+        "Float": 43872668.0
+      },
+      "t": 0.0
+    }
+  ]
+}

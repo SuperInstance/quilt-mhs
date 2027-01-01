@@ -1,0 +1,9 @@
+{
+  "$type": "Command",
+  "device": "thor-01",
+  "channel": "run.state",
+  "value": {
+    "Int": 1
+  },
+  "$note": "The one announced MHS write primitive projected onto a real fleet op: start the user-level box-state collector loop of the 2026-12-30 grid PoC (collector.sh, nohup, 30 s cadence)."
+}
